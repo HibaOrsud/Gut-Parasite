@@ -1,0 +1,978 @@
+---
+title: "R Notebook"
+output: html_notebook
+---
+
+This is an [R Markdown](http://rmarkdown.rstudio.com) Notebook. When you execute code within the notebook, the results appear beneath the code. 
+
+Try executing this chunk by clicking the *Run* button within the chunk or by placing your cursor inside it and pressing *Ctrl+Shift+Enter*. 
+
+```{r}
+plot(cars)
+```
+
+Add a new chunk by clicking the *Insert Chunk* button on the toolbar or by pressing *Ctrl+Alt+I*.
+
+When you save the notebook, an HTML file containing the code and output will be saved alongside it (click the *Preview* button or press *Ctrl+Shift+K* to preview the HTML file).
+
+The preview shows you a rendered HTML copy of the contents of the editor. Consequently, unlike *Knit*, *Preview* does not run any R code chunks. Instead, the output of the chunk when it was last run in the editor is displayed.
+
+>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+#ALDEx2 does not calculate lda directly, it gives differential abundance effect size; you can use effect as the LDA-like ranking score.
+#ALDEx2 as species
+
+library(ALDEx2)
+library(dplyr)
+library(ggplot2)
+
+
+
+# Extract OTU counts
+counts <- as(otu_table(physeq), "matrix")
+
+# Make taxa rows
+if (!taxa_are_rows(physeq)) {
+  counts <- t(counts)
+}
+
+# Convert factor/character counts to numeric matrix
+counts <- apply(counts, 2, function(x) as.numeric(as.character(x)))
+counts <- as.matrix(counts)
+
+# Keep rownames after apply
+rownames(counts) <- taxa_names(physeq)
+
+# Check
+str(counts)
+class(counts)
+mode(counts)
+
+
+#Run ALDEx2:
+metadata <- data.frame(sample_data(physeq))
+
+group <- as.character(metadata$Cancer.types)
+group <- factor(group)
+
+table(group)
+
+
+any(is.na(counts))
+summary(as.vector(counts))
+
+
+aldex_res <- aldex(
+  reads = counts,
+  conditions = as.character(group),
+  mc.samples = 128,
+  test = "t",
+  effect = TRUE,
+  denom = "all"
+)
+
+
+aldex_df <- as.data.frame(aldex_res)
+aldex_df$Taxa <- rownames(aldex_df)
+
+head(aldex_df)
+
+
+# Use all ALDEx2 results
+tax <- as.data.frame(tax_table(physeq))
+aldex_df <- as.data.frame(aldex_res)
+
+aldex_df$OTU <- rownames(aldex_df)
+
+tax$OTU <- rownames(tax)
+
+# Merge
+aldex_tax <- merge(aldex_df, tax, by = "OTU")
+
+head(aldex_tax)
+head(tax)
+
+aldex_tax$Label <- aldex_tax$Species
+
+>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>># Go to ALDEx2_per_Species;;
+
+aldex_plot <- aldex_tax %>%
+  mutate(
+    sig = case_when(
+      we.eBH < 0.001 ~ "***",
+      we.eBH < 0.01  ~ "**",
+      we.eBH <= 0.05  ~ "*",
+      TRUE ~ ""
+    ),
+    Enriched = ifelse(effect > 0, "Non-GI", "GI")
+  ) %>%
+  arrange(effect)
+
+lf_aldex <- ggplot(
+  aldex_plot,
+  aes(
+    x = reorder(Label, effect),
+    y = effect,
+    fill = Enriched
+  )
+) +
+  geom_bar(stat = "identity") +
+  geom_text(
+    aes(
+      label = sig,
+      y = ifelse(effect > 0,
+                 effect + 0.05,
+                 effect - 0.05)
+    ),
+    size = 12
+  ) +
+  coord_flip() +
+  scale_fill_manual(
+    values = c(
+      "GI" = "springgreen3",
+      "Non-GI" = "tomato"
+    )
+  ) +
+  labs(
+    x = "Taxa",
+    y = "ALDEx2 Effect Size",
+    title = "ALDEx2 Differential Abundance",
+    fill = "Enriched group"
+  ) +
+
+theme_minimal() +
+
+  theme(
+    plot.title = element_text(
+      size = 16,
+      face = "bold",
+      hjust = 0.5
+    ),
+
+    axis.title.x = element_text(
+      size = 14,
+      face = "bold"
+    ),
+
+    axis.title.y = element_text(
+      size = 14,
+      face = "bold"
+    ),
+
+    axis.text.x = element_text(
+      size = 12,
+      face = "bold"
+    ),
+
+    # Taxa names italic + larger
+    axis.text.y = element_text(
+      size = 12,
+      face = "italic"
+    ),
+
+    legend.title = element_text(
+      size = 16,
+      face = "bold"
+    ),
+
+    legend.text = element_text(
+      size = 12
+    )
+  )
+
+lf_aldex
+________________________________________________________________________________
+library(dplyr)
+library(ggplot2)
+library(forcats)
+
+aldex_species_plot <- aldex_plot %>%
+  filter(!is.na(effect)) %>%
+  mutate(
+    Enriched_group = if_else(effect > 0, "Non-GI", "GI"),
+    Significant = we.eBH < 0.05,
+    Species = fct_reorder(Species, effect)
+  )
+
+
+-----------------------------------------------------------------------
+ 
+--------------------------------------------  
+
+________________________________________________________________________________
+##save tables;;
+write.csv(aldex_plot, "aldex_plot.csv")
+write.csv(aldex_tax, "aldex_tax.csv")
+________________________________________________________________________________
+
+
+ggsave(
+  "ALDEx2_taxa_plot.tiff",
+  plot = lf_aldex,
+  width = 10,
+  height = 14,
+  dpi = 600,
+  compression = "lzw"
+)
+
+////////////////////////////////////////////////////////////////////////////////
+////////////////////////////////////////////////////////////////////////////////
+
+>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+##As OTUs;;;
+
+Label_unique <- read.csv("C:\\Users\\hibaorsud\\Documents\\Microbiome_Project\\aldex_otutax.csv")
+
+
+
+Label_unique$effect <- as.numeric(as.character(Label_unique$effect))
+
+aldex_plot2 <- Label_unique %>%
+  mutate(
+    sig = case_when(
+      we.eBH < 0.001 ~ "***",
+      we.eBH < 0.01  ~ "**",
+      we.eBH <= 0.05  ~ "*",
+      TRUE ~ ""
+    ),
+    Enriched = ifelse(effect > 0, "Non-GI", "GI")
+  ) %>%
+  arrange(effect)
+  
+  top20_aldex <- aldex_plot2 %>%
+  arrange(desc(abs(effect))) %>%
+  dplyr::slice(1:25)
+  
+lf_aldex_top20 <- ggplot(
+  top20_aldex,
+  aes(x = reorder(Label, effect), y = effect, fill = Enriched)
+) +
+  geom_bar(stat = "identity") +
+  coord_flip() +
+
+  scale_fill_manual(
+    values = c(
+      "GI" = "springgreen3",
+      "Non-GI" = "tomato"
+    )
+  ) +
+
+  labs(
+    x = "Taxa",
+    y = "ALDEx2 Effect Size",
+    title = "ALDEx2 Differential Abundance",
+    fill = "Enriched group",
+    caption = " FDR ≤ 0.05 (Benjamini–Hochberg adjusted)"
+  ) +
+
+  theme_minimal() +
+
+  theme(
+    plot.title = element_text(
+      size = 16,
+      face = "bold",
+      hjust = 0.8
+    ),
+
+    axis.title.x = element_text(
+      size = 16,
+      face = "bold"
+    ),
+
+    axis.title.y = element_text(
+      size = 16,
+      face = "bold"
+    ),
+
+    axis.text.x = element_text(
+      size = 12,
+      face = "bold"
+    ),
+
+    axis.text.y = element_text(
+      size = 14,
+      face = "italic"
+    ),
+
+    legend.title = element_text(
+      size = 14,
+      face = "bold"
+    ),
+
+    legend.text = element_text(
+      size = 12
+    )
+  )
+
+lf_aldex_top20  
+
+ggsave(
+  "ALDEx2_top_otus.tiff",
+  plot = lf_aldex_top20,
+  width = 10,
+  height = 14,
+  dpi = 600,
+  compression = "lzw"
+)
+
+________________________________________________________________________________
+
+lollipop <- ggplot(
+  top20_aldex,
+  aes(
+    x = reorder(Label_unique, effect),
+    y = effect,
+    color = Enriched
+  )
+) +
+  geom_segment(
+    aes(
+      xend = Label_unique,
+      y = 0,
+      yend = effect
+    ),
+    linewidth = 1.2
+  ) +
+
+  geom_point(size = 8) +
+
+  coord_flip() +
+
+  scale_color_manual(
+    values = c(
+      "GI" = "springgreen3",
+      "Non-GI" = "tomato"
+    )
+  ) +
+
+  labs(
+    title = "Top 20 Differentially Abundant Taxa",
+    subtitle = "GI vs Non-GI",
+    caption = "Effect size vs FDR-adjusted p-value",
+    x = "Taxa",
+    y = "ALDEx2 Effect Size",
+    color = "Enriched group"
+  ) +
+
+  theme_minimal() +
+
+  theme(
+    plot.title = element_text(
+      size = 20,
+      face = "bold",
+      hjust = 0.5
+    ),
+
+    plot.subtitle = element_text(
+      size = 15,
+      face = "bold",
+      hjust = 0.5
+    ),
+
+    plot.caption = element_text(
+      size = 12,
+      face = "italic"
+    ),
+
+    axis.title.x = element_text(
+      size = 14,
+      face = "bold"
+    ),
+
+    axis.title.y = element_text(
+      size = 14,
+      face = "bold"
+    ),
+
+    axis.text.x = element_text(
+      size = 16,
+      face = "bold"
+    ),
+
+    axis.text.y = element_text(
+      face = "italic",
+      size = 15
+    ),
+
+    legend.title = element_text(
+      size = 16,
+      face = "bold"
+    ),
+
+    legend.text = element_text(
+      size = 14
+    )
+  )
+
+lollipop
+
+
+ggsave(
+  "ALDEx2_lollipop_cancer-type20.tiff",
+  plot = lollipop,
+  width = 14,
+  height = 12,
+  dpi = 600,
+  compression = "lzw"
+)
+________________________________________________________________________________
+
+dotplot <- ggplot(
+  aldex_plot,
+  aes(
+    x = effect,
+    y = reorder(Label_unique, effect),
+    color = Enriched
+  )
+) +
+  geom_point(size = 5) +
+
+  geom_vline(xintercept = 0, linetype = 2) +
+
+  scale_color_manual(
+    values = c(
+      "GI" = "springgreen3",
+      "Non-GI" = "tomato"
+    )
+  ) +
+
+  theme_bw() +
+
+  theme(
+    axis.text.y = element_text(
+      face = "italic",
+      size = 12
+    )
+  ) +
+
+  labs(
+    x = "Effect Size",
+    y = "Taxa"
+  )
+
+dotplot
+________________________________________________________________________________
+
+library(EnhancedVolcano)
+
+EnhancedVolcano(
+  aldex_plot,
+
+  lab = aldex_plot$Label,
+
+  x = "effect",
+
+  y = "we.eBH",
+
+  pCutoff = 0.05,
+
+  FCcutoff = 0.5,
+
+  pointSize = 3.5,
+
+  labSize = 4.5,
+
+  title = "ALDEx2 Differential Abundance",
+
+  subtitle = "GI vs Non-GI",
+
+  caption = "Effect size vs FDR-adjusted p-value",
+
+  col = c(
+    "grey70",      # non-significant
+    "springgreen3",# significant GI
+    "tomato",      # significant Non-GI
+    "red3"
+  ),
+
+  legendPosition = "right",
+
+  legendLabSize = 12,
+
+  legendIconSize = 4,
+
+  drawConnectors = TRUE,
+
+  widthConnectors = 0.5
+)
+
+________________________________________________________________________________
+
+library(ggplot2)
+library(phyloseq)
+library(ggrepel)
+library(EnhancedVolcano)
+library(patchwork)
+library(ggpubr)
+________________________________________________________________________________
+volcano <- ggplot(
+  aldex_species_plot,
+  aes(
+    x = effect,
+    y = -log10(we.eBH),
+    color = Enriched
+  )
+) +
+  geom_point(size = 4, alpha = 0.8) +
+
+  geom_text(
+    data = subset(aldex_species_plot, we.eBH < 0.05),
+    aes(label = Label),
+    size = 4,
+    fontface = "italic",
+    vjust = -0.5
+  ) +
+
+  scale_color_manual(
+    values = c(
+      "GI" = "springgreen3",
+      "Non-GI" = "tomato"
+    )
+  ) +
+
+  geom_vline(xintercept = 0, linetype = 2) +
+
+  geom_hline(
+    yintercept = -log10(0.05),
+    linetype = 2
+  ) +
+
+  theme_minimal() +
+
+  labs(
+    title = "ALDEx2 Volcano Plot",
+    x = "Effect Size",
+    y = "-log10(FDR)",
+    subtitle = "GI vs Non-GI",
+   caption = "Effect size vs FDR-adjusted p-value"
+)
+volcano
+
+>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+#Species_level ALDEx2
+
+
+#1. Collapse ASVs to species level
+
+physeq_species <- tax_glom(
+  physeq,
+  taxrank = "Species",
+  NArm = FALSE
+)
+
+#2. Extract species-level count table
+
+counts_species <- as(otu_table(physeq_species), "matrix")
+
+if (!taxa_are_rows(physeq_species)) {
+  counts_species <- t(counts_species)
+}
+
+counts_species <- apply(counts_species, 2, function(x) as.numeric(as.character(x)))
+counts_species <- as.matrix(counts_species)
+
+rownames(counts_species) <- taxa_names(physeq_species)
+
+#3. Replace ASV IDs with species names
+
+tax_species <- as.data.frame(tax_table(physeq_species))
+
+species_names <- as.character(tax_species$Species)
+
+species_names[is.na(species_names) | species_names == ""] <- rownames(counts_species)[
+  is.na(species_names) | species_names == ""
+]
+
+rownames(counts_species) <- make.unique(species_names)
+
+#4. Prepare metadata
+
+metadata <- data.frame(sample_data(physeq_species))
+
+metadata <- metadata[colnames(counts_species), ]
+
+group <- as.character(metadata$Event.status)
+
+table(group)
+
+________________________________________________________________________________
+library(phyloseq)
+library(dplyr)
+library(ALDEx2)
+
+# Extract OTU table
+otu <- as(otu_table(physeq), "matrix")
+
+if (!taxa_are_rows(physeq)) {
+  otu <- t(otu)
+}
+
+otu <- as.data.frame(otu)
+
+# Extract taxonomy
+tax <- as.data.frame(tax_table(physeq))
+
+# Add species names
+otu$Species <- as.character(tax$Species)
+
+# Remove missing species if needed
+otu$Species[is.na(otu$Species) | otu$Species == ""] <- rownames(otu)[
+  is.na(otu$Species) | otu$Species == ""
+]
+
+# Collapse: sum all ASVs belonging to same species
+species_counts <- otu %>%
+  group_by(Species) %>%
+  summarise(across(where(is.numeric), sum), .groups = "drop")
+
+species_counts <- as.data.frame(species_counts)
+
+rownames(species_counts) <- species_counts$Species
+species_counts$Species <- NULL
+
+species_counts <- as.matrix(species_counts)
+________________________________________________________________________________
+
+#5. Run ALDEx2
+
+aldex_res_species <- aldex(
+  reads = counts_species,
+  conditions = group,
+  mc.samples = 128,
+  test = "t",
+  effect = TRUE,
+  denom = "all"
+)
+
+#6. Prepare ALDEx2 results
+
+aldex_species_df <- as.data.frame(aldex_res_species)
+
+aldex_species_df$Species <- rownames(aldex_species_df)
+
+aldex_species_df$effect <- as.numeric(as.character(aldex_species_df$effect))
+aldex_species_df$we.eBH <- as.numeric(as.character(aldex_species_df$we.eBH))
+
+
+#7. Add significance and direction
+
+aldex_species_plot <- aldex_species_df %>%
+  mutate(
+    sig = case_when(
+      we.eBH < 0.001 ~ "***",
+      we.eBH < 0.01  ~ "**",
+      we.eBH <= 0.05 ~ "*",
+      TRUE ~ ""
+    ),
+    Enriched = ifelse(effect > 0, "Non-GI", "GI")
+  )
+
+#8. Select top 20 species
+
+aldex_species_plot <- aldex_species_plot[order(abs(aldex_species_plot$effect), decreasing = TRUE), ]
+
+top20_species <- aldex_species_plot[1:20, ]
+
+
+#9. Lollipop plot, same style
+
+lollipop_species <- ggplot(
+  top20_species,
+  aes(
+    x = reorder(Species, effect),
+    y = effect,
+    color = Enriched
+  )
+) +
+  geom_segment(
+    aes(
+      xend = Species,
+      y = 0,
+      yend = effect
+    ),
+    linewidth = 1.2
+  ) +
+
+  geom_point(size = 8) +
+
+  geom_text(
+    aes(
+      label = sig,
+      y = ifelse(effect > 0, effect + 0.08, effect - 0.08)
+    ),
+    size = 6,
+    fontface = "bold"
+  ) +
+
+  coord_flip() +
+
+  expand_limits(y = c(-3, 3)) +
+
+  scale_color_manual(
+    values = c(
+      "GI" = "springgreen3",
+      "Non-GI" = "tomato"
+    )
+  ) +
+
+  labs(
+    title = "Top 20 Differentially Abundant Species",
+    subtitle = "GI vs Non-GI",
+    caption = "ALDEx2 effect size with FDR-adjusted Wilcoxon p-value",
+    x = "Species",
+    y = "ALDEx2 Effect Size",
+    color = "Enriched group"
+  ) +
+
+theme_minimal() +
+
+theme(
+  plot.title = element_text(size = 22, face = "bold", hjust = 0.5),
+  plot.subtitle = element_text(size = 18, face = "bold", hjust = 0.5), 
+  plot.caption = element_text(size = 14, face = "italic"),
+
+  axis.title.x = element_text(size = 18, face = "bold"),
+  axis.title.y = element_text(size = 18, face = "bold"),
+
+  axis.text.x = element_text(size = 16, face = "bold"),
+  axis.text.y = element_text(size = 15, face = "italic"),
+
+  legend.title = element_text(size = 16, face = "bold"),
+  legend.text = element_text(size = 14)
+  )
+
+lollipop_species
+
+
+aldex_species_df <- as.data.frame(aldex_res_species)
+aldex_species_df$Species <- rownames(aldex_species_df)
+
+head(aldex_species_df)
+
+################################################################################
+
+otu$Species <- as.character(tax$Species)
+
+# Remove artificial duplicate suffixes like .1, .2, .23
+otu$Species <- gsub("\\.[0-9]+$", "", otu$Species)
+
+# Then collapse again
+species_counts <- otu %>%
+  group_by(Species) %>%
+  summarise(across(where(is.numeric), sum), .groups = "drop")
+
+species_counts <- as.data.frame(species_counts)
+
+rownames(species_counts) <- species_counts$Species
+species_counts$Species <- NULL
+
+species_counts <- as.matrix(species_counts)
+
+any(duplicated(rownames(species_counts)))
+grep("Blastocystis_ST7", rownames(species_counts), value = TRUE)
+
+library(phyloseq)
+library(ALDEx2)
+library(dplyr)
+library(ggplot2)
+
+# 1. Extract OTU table
+otu <- as(otu_table(physeq), "matrix")
+
+if (!taxa_are_rows(physeq)) {
+  otu <- t(otu)
+}
+
+otu <- as.data.frame(otu)
+
+# 2. Extract taxonomy
+tax <- as.data.frame(tax_table(physeq))
+
+# 3. Add species names
+otu$Species <- as.character(tax$Species)
+
+# 4. Clean species names
+otu$Species <- gsub("\\s+", "_", otu$Species)
+otu$Species <- gsub("\\.[0-9]+$", "", otu$Species)
+
+# Replace missing species with ASV IDs
+otu$Species[is.na(otu$Species) | otu$Species == ""] <- rownames(otu)[
+  is.na(otu$Species) | otu$Species == ""
+]
+
+# 5. Collapse ASVs by species
+species_counts <- otu %>%
+  group_by(Species) %>%
+  summarise(across(where(is.numeric), sum), .groups = "drop")
+
+species_counts <- as.data.frame(species_counts)
+
+rownames(species_counts) <- species_counts$Species
+species_counts$Species <- NULL
+
+species_counts <- as.matrix(species_counts)
+
+# 6. Metadata
+metadata <- data.frame(sample_data(physeq))
+metadata <- metadata[colnames(species_counts), ]
+
+group <- as.character(metadata$Event.status)
+
+table(group)
+
+# 7. Run ALDEx2
+aldex_res_species <- aldex(
+  reads = species_counts,
+  conditions = group,
+  mc.samples = 128,
+  test = "t",
+  effect = TRUE,
+  denom = "all"
+)
+
+# 8. Results table
+aldex_species_df <- as.data.frame(aldex_res_species)
+aldex_species_df$Species <- rownames(aldex_species_df)
+
+aldex_species_df$effect <- as.numeric(as.character(aldex_species_df$effect))
+aldex_species_df$we.eBH <- as.numeric(as.character(aldex_species_df$we.eBH))
+
+# 9. Add significance and direction
+aldex_species_plot <- aldex_species_df %>%
+  mutate(
+    sig = case_when(
+      we.eBH < 0.001 ~ "***",
+      we.eBH < 0.01  ~ "**",
+      we.eBH <= 0.05 ~ "*",
+      TRUE ~ ""
+    ),
+    Enriched = ifelse(effect > 0, "Non-R", "R")
+  )
+
+write.csv(aldex_species_plot, "aldex_species_plot_ES.csv")
+
+# 10. Top 20 species
+#aldex_species_plot <- aldex_species_plot %>%
+#filter(!is.na(Species) & Species != "NA")
+
+#aldex_species_plot <- aldex_species_plot[
+#order(abs(aldex_species_plot$effect), decreasing = TRUE),
+]
+
+#top20_species <- aldex_species_plot[1:20, ]
+
+# 11. Lollipop plot
+lollipop_species <- ggplot(
+ aldex_species_plot,
+  aes(
+    x = reorder(Species, effect),
+    y = effect,
+    color = Enriched
+  )
+) +
+  geom_segment(
+    aes(
+      xend = Species,
+      y = 0,
+      yend = effect
+    ),
+    linewidth = 1.2
+  ) +
+  geom_point(size = 8) +
+  geom_text(
+    aes(
+      label = sig,
+      y = ifelse(effect > 0, effect + 0.05, effect - 0.05)
+    ),
+    size = 6,
+    fontface = "bold"
+  ) +
+  coord_flip() +
+  expand_limits(y = c(-1, 1)) +
+  scale_color_manual(
+    values = c(
+      "IA" = "springgreen3",
+      "NoIA" = "tomato"
+    )
+  ) +
+  labs(
+    title = "Top 20 Differentially Abundant Species",
+    subtitle = "IA vs NoIA",
+    caption = "ALDEx2 effect size with FDR-adjusted Wilcoxon p-value",
+    x = "Species",
+    y = "ALDEx2 Effect Size",
+    color = "Enriched group"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(size = 22, face = "bold", hjust = 0.5),
+    plot.subtitle = element_text(size = 18, face = "bold", hjust = 0.5),
+    plot.caption = element_text(size = 14, face = "italic"),
+
+    axis.title.x = element_text(size = 18, face = "bold"),
+    axis.title.y = element_text(size = 18, face = "bold"),
+
+    axis.text.x = element_text(size = 16, face = "bold"),
+    axis.text.y = element_text(size = 15, face = "italic"),
+
+    legend.title = element_text(size = 16, face = "bold"),
+    legend.text = element_text(size = 14)
+  )
+
+lollipop_species
+
+# 12. Save
+ggsave(
+  "ALDEx2_species_lollipop_treatment.tiff",
+  plot = lollipop_species,
+  width = 14,
+  height = 10,
+  dpi = 600,
+  compression = "lzw"
+)
+
+-----------------------------------------------#volcano
+volcano <- ggplot(
+  aldex_species_plot,
+  aes(
+    x = effect,
+    y = -log10(we.eBH),
+    color = Enriched
+  )
+) +
+  geom_point(size = 4, alpha = 0.8) +
+
+  geom_text(
+    data = subset(aldex_species_plot, we.eBH < 0.05),
+    aes(label = Species),
+    size = 4,
+    fontface = "italic",
+    vjust = -0.5
+  ) +
+
+  scale_color_manual(
+    values = c(
+      "IA" = "springgreen3",
+      "NoIA" = "tomato"
+    )
+  ) +
+
+  geom_vline(xintercept = 0, linetype = 2) +
+
+  geom_hline(
+    yintercept = -log10(0.05),
+    linetype = 2
+  ) +
+
+  theme_minimal() +
+
+  labs(
+    title = "ALDEx2 Volcano Plot",
+    subtitle = "GI vs Non-GI",
+    caption = "Effect size vs FDR-adjusted p-value",
+    x = "Effect Size",
+    y = "-log10(FDR)"
+  )
+
+volcano

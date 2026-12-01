@@ -1,0 +1,172 @@
+---
+title: "R Notebook"
+output: html_notebook
+---
+
+This is an [R Markdown](http://rmarkdown.rstudio.com) Notebook. When you execute code within the notebook, the results appear beneath the code. 
+
+Try executing this chunk by clicking the *Run* button within the chunk or by placing your cursor inside it and pressing *Ctrl+Shift+Enter*. 
+
+```{r}
+plot(cars)
+```
+
+Add a new chunk by clicking the *Insert Chunk* button on the toolbar or by pressing *Ctrl+Alt+I*.
+
+When you save the notebook, an HTML file containing the code and output will be saved alongside it (click the *Preview* button or press *Ctrl+Shift+K* to preview the HTML file).
+
+The preview shows you a rendered HTML copy of the contents of the editor. Consequently, unlike *Knit*, *Preview* does not run any R code chunks. Instead, the output of the chunk when it was last run in the editor is displayed.
+
+
+library(phyloseq)
+
+# Metadata
+#meta <- read.csv(
+  "C:\\Users\\hibaorsud\\Desktop\\Gut-parasitome_R-NR\\Input\\meta_data_confd_alpha_Beta.csv",
+  check.names = FALSE
+)
+
+meta <- read.csv(
+  "C:\\Users\\hibaorsud\\Desktop\\Gut-parasitome_R-NR\\Input\\meta_data_confd_alpha_Beta.csv",
+   row.names = 1,
+  check.names = FALSE
+)
+
+
+
+# OTU table
+otu <- read.csv(
+  "C:\\Users\\hibaorsud\\Desktop\\Gut-parasitome_R-NR\\Input\\OTU_table.csv",
+  row.names = 1,
+  check.names = FALSE
+)
+
+# Taxonomy table
+taxa <- read.csv(
+  "C:\\Users\\hibaorsud\\Desktop\\Gut-parasitome_R-NR\\Input\\taxa_table.csv",
+  row.names = 1,
+  check.names = FALSE
+)
+
+# Check sample names match
+intersect(colnames(otu), rownames(meta))
+
+# Keep only shared samples
+#shared_samples <- intersect(colnames(otu), rownames(meta))
+
+#otu  <- otu[, shared_samples]
+#meta <- meta[shared_samples, ]
+
+# Check OTU names match
+intersect(rownames(otu), rownames(taxa))
+
+# Keep only shared taxa
+#shared_taxa <- intersect(rownames(otu), rownames(taxa))
+
+#otu  <- otu[shared_taxa, ]
+#taxa <- taxa[shared_taxa, ]
+---------------------------------
+# Create phyloseq components
+OTU  <- otu_table(as.matrix(otu), taxa_are_rows = TRUE)
+
+TAX  <- tax_table(as.matrix(taxa))
+
+META <- sample_data(meta)
+---------------------------------------
+sample_names(OTU)
+sample_names(META)
+
+setdiff(sample_names(OTU), sample_names(META))
+setdiff(sample_names(META), sample_names(OTU))
+
+print(OTU)
+print(TAX)
+
+rownames(meta) <- meta$`Sample ID`
+meta$`Sample ID` <- NULL
+
+META <- sample_data(meta)
+
+sample_names(META)
+--------------------------------------
+# Create phyloseq object
+ps <- phyloseq(
+  OTU,
+  TAX,
+  META
+)
+
+ps
+>>>>>>>>>>>>>>>>>>>>
+ps <- physeq
+
+#transformed phyloseq rel
+ps_rel <- transform_sample_counts(ps, function(x) x / sum(x))
+print(ps_rel)
+
+
+bc_all <- phyloseq::distance(ps_rel, method = "bray")
+ord <- ordinate(ps_rel, method = "PCoA", distance = "bray")
+
+head(meta)
+
+########testing in-group dispersion:
+
+disp <- betadisper(
+  bc_all,
+  group = meta$Treatment.type
+)
+anova(disp)
+permutest(disp)
+
+#PERMANOVA Bray_curtis
+meta <- data.frame(sample_data(ps_rel))
+
+adonis2(
+  bc_all ~ Treatment.type,
+  data = meta,
+  permutations = 999,
+  by = "margin"
+)
+
+adonis2(
+  bc_all ~ Treatment.type + age + gender + BMI + Chemotherapy,
+  data = meta,
+  permutations = 999,
+  by = "margin"
+)
+
+
+
+
+#vistualization
+p_bray <- plot_ordination(ps_rel, ord, color = "Treatment.type") +
+  geom_point(size = 4) +
+  stat_ellipse(
+    aes(color = Treatment.type),
+    type = "t",
+    level = 0.95,
+    linewidth = 1,
+    linetype = "dashed"
+  ) +
+  scale_color_manual(
+    values = c(
+      "IA" = "#00BA38",
+      "NoIA" = "#F8766D"
+    )
+  ) +
+  theme_bw() +
+  labs(
+    title = "PCoA based on Bray-Curtis distances",
+    subtitle = "PERMANOVA: R² = 0.420, p = 0.926",
+    color = "Treatment.type"
+  )
+p_bray  
+#save
+ggsave(
+  "bray_treatment.tiff",
+  p_bray,
+  width = 8,
+  height = 7,
+  dpi = 600
+)

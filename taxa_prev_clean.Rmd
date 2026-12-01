@@ -1,0 +1,155 @@
+---
+title: "R Notebook"
+output: html_notebook
+---
+
+This is an [R Markdown](http://rmarkdown.rstudio.com) Notebook. When you execute code within the notebook, the results appear beneath the code. 
+
+Try executing this chunk by clicking the *Run* button within the chunk or by placing your cursor inside it and pressing *Ctrl+Shift+Enter*. 
+
+```{r}
+plot(cars)
+```
+
+Add a new chunk by clicking the *Insert Chunk* button on the toolbar or by pressing *Ctrl+Alt+I*.
+
+When you save the notebook, an HTML file containing the code and output will be saved alongside it (click the *Preview* button or press *Ctrl+Shift+K* to preview the HTML file).
+
+The preview shows you a rendered HTML copy of the contents of the editor. Consequently, unlike *Knit*, *Preview* does not run any R code chunks. Instead, the output of the chunk when it was last run in the editor is displayed.
+
+##Input_files:
+
+otu_table <- read.csv("C:\\Users\\hibaorsud\\Desktop\\Gut_Eukaryome\\HS_Input\\OTU_table.csv", row.names = 1)
+otu_table <- otu_table(otu_table, taxa_are_rows = TRUE)
+
+tax_table <- read.csv("C:\\Users\\hibaorsud\\Desktop\\Gut_Eukaryome\\HS_Input\\taxa_table.csv", row.names = 1)
+
+tax_table <- as.matrix(tax_table)
+
+sample_data <- read.csv("C:\\Users\\hibaorsud\\Desktop\\Gut_Eukaryome\\Input\\meta_data.csv", row.names = 1)
+
+sample_data <- sample_data(sample_data)
+
+
+# Step 2: Convert the data frame to a matrix
+tax_matrix <- as.matrix(tax_table)
+
+# Step 3: Create a tax_table object
+tax_table <- tax_table(tax_matrix)
+
+# Check the tax_table
+print(tax_table)
+
+
+# Convert OTU table and taxonomy table to appropriate formats
+otu_table <- otu_table(as.matrix(otu_table), taxa_are_rows = TRUE)
+tax_matrix <- as.matrix(tax_table)
+tax_table <- tax_table(tax_matrix)
+
+# Ensure sample data is formatted correctly
+sample_data <- sample_data(sample_data)
+
+
+# Create phyloseq object
+physeq <- phyloseq(otu_table, tax_table, sample_data)
+# Print phyloseq object
+print(physeq)
+str(physeq)
+
+###stacked bar phylum/family/species
+# Transform data to relative abundance
+
+physeq_relabund <- transform_sample_counts(physeq, function(x) x / sum(x))
+# Check the transformed phyloseq object
+print(physeq_relabund)
+head(tax_table(physeq_relabund))
+# Aggregate data at the Phylum/family/species level
+physeq_Species <- tax_glom(physeq_relabund, "Species")
+
+# Convert to a data frame for ggplot2
+physeq_df <- psmelt(physeq_Species)
+---
+# Preserve the original sample order
+original_sample_order <- sample_names(physeq)
+.....................................................
+physeq_df$Sample <- factor(physeq_df$Sample, levels = original_sample_order)
+---
+......
+# Ensure your binary factor is included in the data frame
+sample_data_df <- data.frame(sample_data(physeq))
+physeq_df <- merge(physeq_df, sample_data_df, by.x = "Sample", by.y = "row.names")
+
+# Order samples based on the binary factor for treatment type and cancer type
+#physeq_df <- physeq_df %>%arrange(Treatment.type.x, Cancer.types.x, Event.status.x)
+physeq_df <- physeq_df |>
+  dplyr::arrange(Cancer.types.x)
+
+# Convert Sample to factor with the levels in the desired order
+physeq_df$Sample <- factor(physeq_df$Sample, levels = unique(physeq_df$Sample))
+physeq_df$Cancer.types.x <- as.numeric(as.character(physeq_df$Cancer.types.x))
+
+.....
+write.csv(physeq_df, file = "physeq_df_gut.csv", row.names = TRUE)
+
+
+
+# Convert 0/1 to labels "R" and "NR"
+physeq_df <- physeq_df %>%
+  mutate(Cancer.types.x = ifelse(Cancer.types.x == 0, "GI",
+                          ifelse(Cancer.types.x== 1, "NonGI", NA)))
+
+# Now recreate annotation_df
+annotation_df <- physeq_df %>%
+  select(Sample, Cancer.types.x) %>%
+  distinct()
+
+
+
+library(ggplot2)
+library(patchwork)
+
+# Plot the annotation
+p_annot <- ggplot(annotation_df, aes(x = Sample, y = 1, fill = Cancer.types.x)) +
+  geom_tile() +
+  scale_fill_manual(
+    values = c("GI" = "springgreen2", "NonGI" = "tomato"),
+    name = "Cancer.types"   # ← put inside scale_fill_manual()
+  ) +
+  theme_void() +
+  theme(
+    legend.position = "top",
+    legend.title = element_text(size = 14, face = "bold"),
+    legend.text = element_text(size = 12)
+  )
+
+# Main bar plot
+pg <- ggplot(physeq_df, aes(x = Sample, y = Abundance, fill = Species)) +
+  geom_bar(stat = "identity", position = "stack") +
+  theme_minimal() +
+  theme(
+  legend.key.height = unit(0.15, "cm"),
+  legend.text = element_text(size = 12, face = "italic"),
+  legend.title = element_text(face = "bold"),   # optional
+  axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1, size = 12), 
+  axis.title.x = element_text(size = 14, face = "bold"), 
+  axis.title.y = element_text(size = 14, face = "bold")) + 
+  scale_y_continuous(labels = scales::percent) +
+  scale_fill_viridis_d(option = "turbo") +
+  labs(title = "Taxa Prevalence at Species Level-Cancer.types", x = "Samples", y = "Relative Abundance")
+
+
+# Combine annotation + main plot
+p_annot / pg + plot_layout(heights = c(0.05, 1))
+
+
+#Save
+combined_plot <- (p_annot / pg + plot_layout(heights = c(0.05, 1)))
+ggsave(
+  "Taxa_Prevalence_gut_CT.tiff",
+  plot = combined_plot,
+  width = 16,
+  height = 8,
+  dpi = 600,
+  compression = "lzw"
+)
+

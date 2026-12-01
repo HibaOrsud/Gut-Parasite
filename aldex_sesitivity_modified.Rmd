@@ -1,0 +1,1026 @@
+---
+title: "R Notebook"
+output: html_notebook
+---
+
+This is an [R Markdown](http://rmarkdown.rstudio.com) Notebook. When you execute code within the notebook, the results appear beneath the code. 
+
+Try executing this chunk by clicking the *Run* button within the chunk or by placing your cursor inside it and pressing *Ctrl+Shift+Enter*. 
+
+```{r}
+plot(cars)
+```
+
+Add a new chunk by clicking the *Insert Chunk* button on the toolbar or by pressing *Ctrl+Alt+I*.
+
+When you save the notebook, an HTML file containing the code and output will be saved alongside it (click the *Preview* button or press *Ctrl+Shift+K* to preview the HTML file).
+
+The preview shows you a rendered HTML copy of the contents of the editor. Consequently, unlike *Knit*, *Preview* does not run any R code chunks. Instead, the output of the chunk when it was last run in the editor is displayed.
+
+##aldex sensitivity modified;;
+
+
+# ============================================================
+# OTU-level ALDEx2:
+# Primary + Sensitivity 1 + Sensitivity 2
+# ============================================================
+
+library(phyloseq)
+library(ALDEx2)
+library(dplyr)
+library(tidyr)
+library(tibble)
+library(ggplot2)
+
+# ------------------------------------------------------------
+# 1. Analysis settings
+# ------------------------------------------------------------
+
+# Filtered parasitome OTU-level phyloseq object
+ps0 <- physeq
+
+group_variable <- "Cancer.types"
+
+# Exact labels present in your metadata
+group_levels <- c("GI", "NonGI")
+
+fdr_cutoff <- 0.05
+mc_number <- 128
+random_seed <- 2026
+
+samples_to_remove <- c(
+  "G14A",
+  "B17A",
+  "G52A",
+  "G41A",
+  "G55A",
+  "G58A"
+)
+
+
+# ------------------------------------------------------------
+# 2. Check group names
+# ------------------------------------------------------------
+
+metadata0 <- data.frame(
+  sample_data(ps0),
+  check.names = FALSE
+)
+
+if (!group_variable %in% colnames(metadata0)) {
+  stop(
+    paste0(
+      "Variable '", group_variable,
+      "' was not found in sample_data(ps0)."
+    )
+  )
+}
+
+cat("\nCancer group labels present in the dataset:\n")
+
+print(
+  table(
+    metadata0[[group_variable]],
+    useNA = "ifany"
+  )
+)
+
+observed_groups <- unique(
+  as.character(metadata0[[group_variable]])
+)
+
+if (!all(group_levels %in% observed_groups)) {
+  stop(
+    paste0(
+      "The requested group levels were not found. ",
+      "Requested: ",
+      paste(group_levels, collapse = ", "),
+      ". Observed: ",
+      paste(observed_groups, collapse = ", ")
+    )
+  )
+}
+
+
+# ------------------------------------------------------------
+# 3. Function for running OTU-level ALDEx2
+# ------------------------------------------------------------
+
+run_aldex_otu <- function(
+    ps_object,
+    analysis_name,
+    denominator,
+    group_variable,
+    group_levels,
+    fdr_cutoff = 0.05,
+    mc_samples = 128,
+    seed = 2026
+) {
+
+  # ----------------------------------------------------------
+  # Extract OTU count matrix
+  # ----------------------------------------------------------
+
+  counts <- as(
+    otu_table(ps_object),
+    "matrix"
+  )
+
+  if (!taxa_are_rows(ps_object)) {
+    counts <- t(counts)
+  }
+
+  # Convert safely to numeric while preserving names/dimensions
+  counts <- matrix(
+    as.numeric(counts),
+    nrow = nrow(counts),
+    ncol = ncol(counts),
+    dimnames = dimnames(counts)
+  )
+
+
+  # ----------------------------------------------------------
+  # Validate count matrix
+  # ----------------------------------------------------------
+
+  if (anyNA(counts)) {
+    stop(
+      paste(
+        "Missing counts found in:",
+        analysis_name
+      )
+    )
+  }
+
+  if (any(counts < 0)) {
+    stop(
+      paste(
+        "Negative counts found in:",
+        analysis_name
+      )
+    )
+  }
+
+  if (any(abs(counts - round(counts)) > 1e-8)) {
+    stop(
+      paste(
+        "Non-integer values found in",
+        analysis_name,
+        "- ALDEx2 requires raw integer counts."
+      )
+    )
+  }
+
+  storage.mode(counts) <- "integer"
+
+  if (is.null(rownames(counts))) {
+    stop("OTU names are missing from the count matrix.")
+  }
+
+  if (is.null(colnames(counts))) {
+    stop("Sample names are missing from the count matrix.")
+  }
+
+  if (anyDuplicated(rownames(counts))) {
+    stop("OTU names are not unique.")
+  }
+
+  if (anyDuplicated(colnames(counts))) {
+    stop("Sample names are not unique.")
+  }
+
+
+  # ----------------------------------------------------------
+  # Extract and align metadata
+  # ----------------------------------------------------------
+
+  metadata <- data.frame(
+    sample_data(ps_object),
+    check.names = FALSE
+  )
+
+  if (!group_variable %in% colnames(metadata)) {
+    stop(
+      paste0(
+        "Grouping variable '",
+        group_variable,
+        "' is absent from sample_data."
+      )
+    )
+  }
+
+  if (!all(colnames(counts) %in% rownames(metadata))) {
+    stop(
+      "Some count-matrix samples are absent from sample_data."
+    )
+  }
+
+  metadata <- metadata[
+    colnames(counts),
+    ,
+    drop = FALSE
+  ]
+
+  # IMPORTANT:
+  # Keep the ALDEx2 grouping labels as character strings.
+  group_character <- as.character(
+    metadata[[group_variable]]
+  )
+
+
+  # ----------------------------------------------------------
+  # Keep only requested comparison groups
+  # ----------------------------------------------------------
+
+  keep_samples <- (
+    !is.na(group_character) &
+      group_character %in% group_levels
+  )
+
+  if (!all(keep_samples)) {
+
+    message(
+      sum(!keep_samples),
+      " samples outside the requested comparison were excluded from ",
+      analysis_name,
+      "."
+    )
+
+    counts <- counts[
+      ,
+      keep_samples,
+      drop = FALSE
+    ]
+
+    metadata <- metadata[
+      keep_samples,
+      ,
+      drop = FALSE
+    ]
+
+    group_character <- group_character[
+      keep_samples
+    ]
+  }
+
+
+  # ----------------------------------------------------------
+  # Validate groups
+  # ----------------------------------------------------------
+
+  group_factor <- factor(
+    group_character,
+    levels = group_levels
+  )
+
+  if (anyNA(group_factor)) {
+    stop(
+      "Group contains missing values after filtering."
+    )
+  }
+
+  if (length(unique(group_factor)) != 2) {
+    stop(
+      paste0(
+        "Exactly two comparison groups are required in ",
+        analysis_name,
+        "."
+      )
+    )
+  }
+
+  if (any(table(group_factor) < 2)) {
+    stop(
+      paste(
+        "At least two samples per group are required in",
+        analysis_name
+      )
+    )
+  }
+
+
+  # ----------------------------------------------------------
+  # Order samples consistently
+  # ----------------------------------------------------------
+
+  sample_order <- order(group_factor)
+
+  counts <- counts[
+    ,
+    sample_order,
+    drop = FALSE
+  ]
+
+  metadata <- metadata[
+    sample_order,
+    ,
+    drop = FALSE
+  ]
+
+  group_factor <- group_factor[
+    sample_order
+  ]
+
+  # CRITICAL FIX:
+  # ALDEx2 receives CHARACTER conditions, not a factor.
+  group_for_aldex <- as.character(
+    group_factor
+  )
+
+
+  # ----------------------------------------------------------
+  # Final alignment check
+  # ----------------------------------------------------------
+
+  if (ncol(counts) != length(group_for_aldex)) {
+    stop(
+      "Count matrix and condition vector have different lengths."
+    )
+  }
+
+  if (!identical(
+    colnames(counts),
+    rownames(metadata)
+  )) {
+    stop(
+      "Metadata and count matrix are not identically ordered."
+    )
+  }
+
+
+  # ----------------------------------------------------------
+  # Remove OTUs that are zero in every retained sample
+  # ----------------------------------------------------------
+
+  counts <- counts[
+    rowSums(counts) > 0,
+    ,
+    drop = FALSE
+  ]
+
+  if (nrow(counts) == 0) {
+    stop(
+      paste(
+        "No non-zero OTUs remain in",
+        analysis_name
+      )
+    )
+  }
+
+
+  # ----------------------------------------------------------
+  # Print run information
+  # ----------------------------------------------------------
+
+  cat("\n---------------------------------------------\n")
+  cat("Analysis:", analysis_name, "\n")
+  cat("Denominator:", denominator, "\n")
+  cat("Number of OTUs:", nrow(counts), "\n")
+  cat("Number of samples:", ncol(counts), "\n")
+
+  print(
+    table(
+      factor(
+        group_for_aldex,
+        levels = group_levels
+      )
+    )
+  )
+
+  cat("---------------------------------------------\n")
+
+
+  # ----------------------------------------------------------
+  # Run ALDEx2
+  # ----------------------------------------------------------
+
+  set.seed(seed)
+
+  aldex_result <- ALDEx2::aldex(
+    reads = counts,
+
+    # Character vector is intentional
+    conditions = group_for_aldex,
+
+    mc.samples = mc_samples,
+    test = "t",
+    effect = TRUE,
+    denom = denominator,
+    verbose = FALSE
+  )
+
+
+  # ----------------------------------------------------------
+  # Convert results
+  # ----------------------------------------------------------
+
+  result_df <- as.data.frame(
+    aldex_result,
+    check.names = FALSE
+  )
+
+  result_df <- tibble::rownames_to_column(
+    result_df,
+    var = "OTU"
+  )
+
+  required_columns <- c(
+    "effect",
+    "we.eBH"
+  )
+
+  if (!all(
+    required_columns %in% colnames(result_df)
+  )) {
+    stop(
+      paste(
+        "Expected ALDEx2 columns are missing:",
+        paste(
+          setdiff(
+            required_columns,
+            colnames(result_df)
+          ),
+          collapse = ", "
+        )
+      )
+    )
+  }
+
+
+  # ----------------------------------------------------------
+  # Annotate results
+  # ----------------------------------------------------------
+
+  result_df <- result_df %>%
+    mutate(
+      Analysis = analysis_name,
+
+      Denominator = denominator,
+
+      Number_samples = ncol(counts),
+
+      Number_reference =
+        sum(
+          group_for_aldex ==
+            group_levels[1]
+        ),
+
+      Number_comparison =
+        sum(
+          group_for_aldex ==
+            group_levels[2]
+        ),
+
+      # Welch expected BH-adjusted p-value
+      FDR = we.eBH,
+
+      Significant =
+        !is.na(we.eBH) &
+        we.eBH <= fdr_cutoff,
+
+      # Positive effect = second group relative to first.
+      #
+      # group_levels = c("GI", "NonGI")
+      #
+      # positive effect -> NonGI enriched
+      # negative effect -> GI enriched
+
+      Enriched_group = case_when(
+        effect > 0 ~ group_levels[2],
+        effect < 0 ~ group_levels[1],
+        TRUE ~ "No direction"
+      )
+    )
+
+  return(result_df)
+}
+
+
+# ------------------------------------------------------------
+# 4. Primary analysis
+#    All samples, denominator = all
+# ------------------------------------------------------------
+
+aldex_primary <- run_aldex_otu(
+  ps_object = ps0,
+  analysis_name =
+    "Primary: all samples, denom = all",
+  denominator = "all",
+  group_variable = group_variable,
+  group_levels = group_levels,
+  fdr_cutoff = fdr_cutoff,
+  mc_samples = mc_number,
+  seed = random_seed
+)
+
+
+# ------------------------------------------------------------
+# 5. Sensitivity 1
+#    Same samples, denominator = iqlr
+# ------------------------------------------------------------
+
+#aldex_sensitivity1 <- run_aldex_otu(
+  #ps_object = ps0,
+  #analysis_name =
+    #"Sensitivity 1: all samples, denom = iqlr",
+  #denominator = "iqlr",
+  #group_variable = group_variable,
+  #group_levels = group_levels,
+  #fdr_cutoff = fdr_cutoff,
+  #mc_samples = mc_number,
+  #seed = random_seed
+)
+>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+aldex_sensitivity1 <- run_aldex_otu(
+  ps_object = ps0,
+  analysis_name =
+    "Sensitivity 1: all samples, denom = zero",
+  denominator = "zero",
+  group_variable = group_variable,
+  group_levels = group_levels,
+  fdr_cutoff = fdr_cutoff,
+  mc_samples = mc_number,
+  seed = random_seed
+)
+write.csv(
+  aldex_sensitivity1,
+  "ALDEx2_OTU_sensitivity1_zero_denominator.csv",
+  row.names = FALSE
+)
+
+# ------------------------------------------------------------
+# 6. Sensitivity 2
+#    Remove predefined low-depth samples
+# ------------------------------------------------------------
+
+target_depth <- sample_sums(ps0)
+
+depth_check <- tibble(
+  Sample = names(target_depth),
+  Remaining_target_reads =
+    as.numeric(target_depth),
+  Marked_for_removal =
+    names(target_depth) %in%
+    samples_to_remove
+)
+
+cat(
+  "\nSamples marked for Sensitivity 2 removal:\n"
+)
+
+print(
+  depth_check %>%
+    filter(Marked_for_removal) %>%
+    arrange(Remaining_target_reads)
+)
+
+
+missing_removal_samples <- setdiff(
+  samples_to_remove,
+  sample_names(ps0)
+)
+
+if (length(missing_removal_samples) > 0) {
+  warning(
+    paste(
+      "These requested samples were not present:",
+      paste(
+        missing_removal_samples,
+        collapse = ", "
+      )
+    )
+  )
+}
+
+
+samples_present_to_remove <- intersect(
+  samples_to_remove,
+  sample_names(ps0)
+)
+
+ps_sensitivity2 <- prune_samples(
+  !(
+    sample_names(ps0) %in%
+      samples_present_to_remove
+  ),
+  ps0
+)
+
+# Remove taxa that became zero after sample removal
+ps_sensitivity2 <- prune_taxa(
+  taxa_sums(ps_sensitivity2) > 0,
+  ps_sensitivity2
+)
+
+
+cat(
+  "\nSensitivity 2 retained samples:\n"
+)
+
+print(
+  table(
+    as.character(
+      sample_data(ps_sensitivity2)[[group_variable]]
+    )
+  )
+)
+
+
+aldex_sensitivity2 <- run_aldex_otu(
+  ps_object = ps_sensitivity2,
+  analysis_name =
+    "Sensitivity 2: low-depth samples removed, denom = all",
+  denominator = "all",
+  group_variable = group_variable,
+  group_levels = group_levels,
+  fdr_cutoff = fdr_cutoff,
+  mc_samples = mc_number,
+  seed = random_seed
+)
+
+
+# ------------------------------------------------------------
+# 7. Add taxonomy
+# ------------------------------------------------------------
+
+taxonomy_df <- as.data.frame(
+  tax_table(ps0),
+  stringsAsFactors = FALSE
+)
+
+taxonomy_df <- tibble::rownames_to_column(
+  taxonomy_df,
+  var = "OTU"
+)
+
+
+# ------------------------------------------------------------
+# 8. Construct side-by-side sensitivity table
+# ------------------------------------------------------------
+
+prepare_comparison_columns <- function(
+    result_df,
+    prefix
+) {
+
+  result_df %>%
+    transmute(
+      OTU,
+      effect,
+      FDR,
+      Significant,
+      Enriched_group
+    ) %>%
+    rename_with(
+      .fn = ~ paste0(
+        prefix,
+        "_",
+        .x
+      ),
+      .cols = -OTU
+    )
+}
+
+
+aldex_comparison <-
+  prepare_comparison_columns(
+    aldex_primary,
+    "Primary"
+  ) %>%
+
+  full_join(
+    prepare_comparison_columns(
+      aldex_sensitivity1,
+      "Sensitivity1"
+    ),
+    by = "OTU"
+  ) %>%
+
+  full_join(
+    prepare_comparison_columns(
+      aldex_sensitivity2,
+      "Sensitivity2"
+    ),
+    by = "OTU"
+  ) %>%
+
+  left_join(
+    taxonomy_df,
+    by = "OTU"
+  ) %>%
+
+  mutate(
+
+    Primary_Significant =
+      coalesce(
+        Primary_Significant,
+        FALSE
+      ),
+
+    Sensitivity1_Significant =
+      coalesce(
+        Sensitivity1_Significant,
+        FALSE
+      ),
+
+    Sensitivity2_Significant =
+      coalesce(
+        Sensitivity2_Significant,
+        FALSE
+      ),
+
+    Same_direction_S1 = case_when(
+
+      is.na(Primary_effect) |
+        is.na(Sensitivity1_effect) ~ NA,
+
+      TRUE ~
+        sign(Primary_effect) ==
+        sign(Sensitivity1_effect)
+    ),
+
+    Same_direction_S2 = case_when(
+
+      is.na(Primary_effect) |
+        is.na(Sensitivity2_effect) ~ NA,
+
+      TRUE ~
+        sign(Primary_effect) ==
+        sign(Sensitivity2_effect)
+    ),
+
+    Effect_change_S1 =
+      Sensitivity1_effect -
+      Primary_effect,
+
+    Effect_change_S2 =
+      Sensitivity2_effect -
+      Primary_effect,
+
+    Strictly_robust =
+      Primary_Significant &
+      Sensitivity1_Significant &
+      Sensitivity2_Significant &
+      coalesce(
+        Same_direction_S1,
+        FALSE
+      ) &
+      coalesce(
+        Same_direction_S2,
+        FALSE
+      ),
+
+    Robustness_class = case_when(
+
+      !Primary_Significant ~
+        "Not significant in primary analysis",
+
+      is.na(Sensitivity2_effect) ~
+        "Not testable after low-depth sample exclusion",
+
+      Strictly_robust ~
+        paste(
+          "Strictly robust:",
+          "significant and same direction",
+          "in all analyses"
+        ),
+
+      coalesce(
+        Same_direction_S1,
+        FALSE
+      ) &
+        coalesce(
+          Same_direction_S2,
+          FALSE
+        ) ~
+        paste(
+          "Directionally robust;",
+          "significance not retained",
+          "in every analysis"
+        ),
+
+      !coalesce(
+        Same_direction_S1,
+        FALSE
+      ) &
+        coalesce(
+          Same_direction_S2,
+          FALSE
+        ) ~
+        "Sensitive to denominator choice",
+
+      coalesce(
+        Same_direction_S1,
+        FALSE
+      ) &
+        !coalesce(
+          Same_direction_S2,
+          FALSE
+        ) ~
+        "Sensitive to low-depth sample exclusion",
+
+      TRUE ~
+        "Direction unstable across sensitivity analyses"
+    )
+  ) %>%
+
+  arrange(
+    desc(Primary_Significant),
+    desc(abs(Primary_effect))
+  )
+
+
+# ------------------------------------------------------------
+# 9. Display main comparison
+# ------------------------------------------------------------
+
+aldex_comparison %>%
+  select(
+    OTU,
+    any_of(
+      c(
+        "Species",
+        "species"
+      )
+    ),
+    Primary_effect,
+    Primary_FDR,
+    Primary_Enriched_group,
+    Sensitivity1_effect,
+    Sensitivity1_FDR,
+    Sensitivity1_Enriched_group,
+    Sensitivity2_effect,
+    Sensitivity2_FDR,
+    Sensitivity2_Enriched_group,
+    Same_direction_S1,
+    Same_direction_S2,
+    Strictly_robust,
+    Robustness_class
+  ) %>%
+  as_tibble()
+  print(n = 50)
+
+
+# ------------------------------------------------------------
+# 10. Summary of runs
+# ------------------------------------------------------------
+
+run_summary <- bind_rows(
+  aldex_primary,
+  aldex_sensitivity1,
+  aldex_sensitivity2
+) %>%
+  group_by(Analysis) %>%
+  summarise(
+
+    Number_samples =
+      first(Number_samples),
+
+    Number_OTUs_tested =
+      n_distinct(OTU),
+
+    Number_significant =
+      sum(
+        Significant,
+        na.rm = TRUE
+      ),
+
+    Significant_positive_effect =
+      sum(
+        Significant &
+          effect > 0,
+        na.rm = TRUE
+      ),
+
+    Significant_negative_effect =
+      sum(
+        Significant &
+          effect < 0,
+        na.rm = TRUE
+      ),
+
+    .groups = "drop"
+  )
+
+
+cat(
+  "\nSummary of ALDEx2 analyses:\n"
+)
+
+print(run_summary)
+
+
+robustness_summary <-
+  aldex_comparison %>%
+  summarise(
+
+    Primary_significant =
+      sum(
+        Primary_Significant,
+        na.rm = TRUE
+      ),
+
+    Retained_in_Sensitivity1 =
+      sum(
+        Primary_Significant &
+          Sensitivity1_Significant &
+          coalesce(
+            Same_direction_S1,
+            FALSE
+          ),
+        na.rm = TRUE
+      ),
+
+    Retained_in_Sensitivity2 =
+      sum(
+        Primary_Significant &
+          Sensitivity2_Significant &
+          coalesce(
+            Same_direction_S2,
+            FALSE
+          ),
+        na.rm = TRUE
+      ),
+
+    Strictly_robust_in_all =
+      sum(
+        Strictly_robust,
+        na.rm = TRUE
+      ),
+
+    Percent_strictly_robust =
+      ifelse(
+        Primary_significant > 0,
+
+        100 *
+          Strictly_robust_in_all /
+          Primary_significant,
+
+        NA_real_
+      )
+  )
+
+
+cat(
+  "\nRobustness summary:\n"
+)
+
+print(
+  robustness_summary
+)
+
+
+cat(
+  "\nRobustness classifications among primary significant OTUs:\n"
+)
+
+aldex_comparison %>%
+  filter(
+    Primary_Significant
+  ) %>%
+  count(
+    Robustness_class,
+    sort = TRUE
+  ) %>%
+  print()
+
+
+# ------------------------------------------------------------
+# 11. Export results
+# ------------------------------------------------------------
+
+write.csv(
+  aldex_primary,
+  "ALDEx2_OTU_primary_all_denominator.csv",
+  row.names = FALSE
+)
+
+write.csv(
+  aldex_sensitivity1,
+  "ALDEx2_OTU_sensitivity1_iqlr.csv",
+  row.names = FALSE
+)
+
+write.csv(
+  aldex_sensitivity2,
+  "ALDEx2_OTU_sensitivity2_low_depth_removed.csv",
+  row.names = FALSE
+)
+
+write.csv(
+  aldex_comparison,
+  "ALDEx2_OTU_sensitivity_comparison.csv",
+  row.names = FALSE
+)
+
+write.csv(
+  run_summary,
+  "ALDEx2_OTU_run_summary.csv",
+  row.names = FALSE
+)
+
+write.csv(
+  robustness_summary,
+  "ALDEx2_OTU_robustness_summary.csv",
+  row.names = FALSE
+)

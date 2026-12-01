@@ -1,0 +1,462 @@
+---
+title: "R Notebook"
+output: html_notebook
+---
+
+This is an [R Markdown](http://rmarkdown.rstudio.com) Notebook. When you execute code within the notebook, the results appear beneath the code. 
+
+Try executing this chunk by clicking the *Run* button within the chunk or by placing your cursor inside it and pressing *Ctrl+Shift+Enter*. 
+
+```{r}
+plot(cars)
+```
+
+Add a new chunk by clicking the *Insert Chunk* button on the toolbar or by pressing *Ctrl+Alt+I*.
+
+When you save the notebook, an HTML file containing the code and output will be saved alongside it (click the *Preview* button or press *Ctrl+Shift+K* to preview the HTML file).
+
+The preview shows you a rendered HTML copy of the contents of the editor. Consequently, unlike *Knit*, *Preview* does not run any R code chunks. Instead, the output of the chunk when it was last run in the editor is displayed.
+
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(forcats)
+library(scales)
+
+# 1. Reload original data
+dat <- read.csv(
+  "C:/Users/hibaorsud/Desktop/SILVA-PR2/output/Taxa_prevalence/physeq_df_cancer-site.csv",
+  stringsAsFactors = FALSE
+)
+
+# 2. Clean variables
+dat <- dat %>%
+  mutate(
+    Sample = trimws(Sample),
+    Species = trimws(Species),
+    Cancer_site = trimws(Cancer.site),
+    Cancer_group = trimws(Cancer.types),
+    Relative_abundance = as.numeric(Abundance)
+  ) %>%
+  filter(
+    Cancer_group %in% c("GI", "NonGI"),
+    !is.na(Relative_abundance),
+    !is.na(Species),
+    Species != ""
+  )
+
+# Check cancer groups
+dat %>%
+  distinct(Sample, Cancer_group) %>%
+  count(Cancer_group) %>%
+  print()
+
+# 3. Combine OTUs belonging to the same species
+species_sample <- dat %>%
+  group_by(
+    Sample,
+    Cancer_group,
+    Cancer_site,
+    Species
+  ) %>%
+  summarise(
+    Relative_abundance = sum(Relative_abundance),
+    .groups = "drop"
+  )
+
+# 4. Identify all samples and species
+sample_info <- species_sample %>%
+  distinct(Sample, Cancer_group, Cancer_site)
+
+all_species <- sort(unique(species_sample$Species))
+
+# 5. Add zero abundance for absent species
+species_complete <- tidyr::expand_grid(
+  sample_info,
+  Species = all_species
+) %>%
+  left_join(
+    species_sample,
+    by = c(
+      "Sample",
+      "Cancer_group",
+      "Cancer_site",
+      "Species"
+    )
+  ) %>%
+  mutate(
+    Relative_abundance = replace_na(
+      Relative_abundance, 0
+    )
+  )
+
+# 6. Calculate mean abundance by cancer site
+site_summary <- species_complete %>%
+  group_by(
+    Cancer_group,
+    Cancer_site,
+    Species
+  ) %>%
+  summarise(
+    Mean_relative_abundance = mean(Relative_abundance),
+    Prevalence_n = sum(Relative_abundance > 0),
+    n_samples = n_distinct(Sample),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    Mean_RA_percent = Mean_relative_abundance * 100
+  )
+
+# 7. Rank species within each cancer site
+site_summary <- site_summary %>%
+  group_by(Cancer_group, Cancer_site) %>%
+  arrange(
+    desc(Mean_relative_abundance),
+    Species,
+    .by_group = TRUE
+  ) %>%
+  mutate(
+    Rank = if_else(
+      Mean_relative_abundance > 0,
+      as.integer(row_number()),
+      NA_integer_
+    )
+  ) %>%
+  ungroup()
+
+# 8. Select species that are top 3
+# in at least one cancer site
+heatmap_species <- site_summary %>%
+  filter(!is.na(Rank), Rank <= 3) %>%
+  distinct(Species) %>%
+  pull(Species)
+
+# 9. Prepare heatmap dataframe
+heatmap_df <- site_summary %>%
+  filter(Species %in% heatmap_species) %>%
+  mutate(
+    Cancer_group = factor(
+      Cancer_group,
+      levels = c("GI", "NonGI")
+    ),
+    Site_label = paste0(
+      Cancer_site,
+      "\n(",
+      Cancer_group,
+      ", n=",
+      n_samples,
+      ")"
+    )
+  )
+
+# 10. Order cancer sites:
+# GI first, followed by NonGI
+site_order <- heatmap_df %>%
+  distinct(
+    Cancer_group,
+    Cancer_site,
+    n_samples,
+    Site_label
+  ) %>%
+  arrange(
+    Cancer_group,
+    desc(n_samples),
+    Cancer_site
+  ) %>%
+  pull(Site_label)
+
+heatmap_df$Site_label <- factor(
+  heatmap_df$Site_label,
+  levels = unique(site_order)
+)
+
+# 11. Order species by mean abundance
+species_order <- heatmap_df %>%
+  group_by(Species) %>%
+  summarise(
+    Overall_mean = mean(Mean_relative_abundance),
+    .groups = "drop"
+  ) %>%
+  arrange(Overall_mean) %>%
+  pull(Species)
+
+heatmap_df$Species <- factor(
+  heatmap_df$Species,
+  levels = species_order
+)
+
+# 12. Create cell labels
+# Top 3: rank + percentage
+# Other present species: percentage only
+# Absent species: blank
+heatmap_df <- heatmap_df %>%
+  mutate(
+    Label = case_when(
+      !is.na(Rank) & Rank <= 3 &
+        Mean_RA_percent > 0 ~
+        paste0(
+          Rank,
+          "\n",
+          sprintf("%.1f%%", Mean_RA_percent)
+        ),
+
+      Mean_RA_percent > 0 ~
+        sprintf("%.1f%%", Mean_RA_percent),
+
+      TRUE ~ ""
+    )
+  )
+
+# 13. Create publication-style heatmap
+p_heatmap <- ggplot(
+  heatmap_df,
+  aes(
+    x = Site_label,
+    y = Species,
+    fill = Mean_RA_percent
+  )
+) +
+  geom_tile(
+    color = "white",
+    linewidth = 0.5
+  ) +
+  geom_text(
+    aes(label = Label),
+    size = 3.5,
+    color = "grey25",
+    lineheight = 0.9
+  ) +
+  scale_fill_gradient(
+  low = "white",
+  high = "#B2182B",
+  limits = c(0, 100),
+  oob = scales::squish,
+  na.value = "white",
+  name = "Mean relative\nabundance (%)"
+) +
+  labs(
+    title = "Eukaryotic taxon abundance across cancer sites",
+    subtitle = paste(
+      "Taxa appearing among the three most abundant",
+      "species in at least one cancer site"
+    ),
+    x = NULL,
+    y = NULL,
+    caption = paste(
+      "Numbers indicate within-site abundance rank;",
+      "percentages indicate mean relative abundance."
+    )
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    panel.grid = element_blank(),
+
+    axis.text.x = element_text(
+      angle = 55,
+      hjust = 1,
+      vjust = 1,
+      size = 12
+    ),
+
+    axis.text.y = element_text(
+      face = "italic",
+      size = 12
+    ),
+
+    plot.title = element_text(
+      face = "bold",
+      size = 17
+    ),
+
+    plot.subtitle = element_text(size = 11),
+
+    plot.caption = element_text(
+      hjust = 0,
+      size = 10
+    ),
+
+    legend.title = element_text(
+      face = "bold"
+    )
+  )
+
+# 14. Display heatmap
+print(p_heatmap)
+
+#verify;;
+
+# Cancer groups
+species_complete %>%
+  distinct(Sample, Cancer_group) %>%
+  count(Cancer_group)
+
+# Number of cancer sites
+site_summary %>%
+  distinct(Cancer_group, Cancer_site) %>%
+  count(Cancer_group)
+
+# Check top 3 species by site
+site_summary %>%
+  filter(!is.na(Rank), Rank <= 3) %>%
+  select(
+    Cancer_group,
+    Cancer_site,
+    Species,
+    Rank,
+    Mean_RA_percent
+  ) %>%
+  print(n = Inf)
+#################################################with fischer's test
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+
+# Convert relative abundance to presence/absence
+fisher_data <- species_complete %>%
+  mutate(
+    Presence = as.integer(Relative_abundance > 0)
+  )
+
+# Fisher's exact test for each species
+fisher_results <- fisher_data %>%
+  group_by(Species) %>%
+  group_modify(~ {
+
+    tab <- table(
+      factor(.x$Cancer_group,
+             levels = c("GI", "NonGI")),
+      factor(.x$Presence,
+             levels = c(0, 1))
+    )
+
+    data.frame(
+      p_value = fisher.test(tab)$p.value,
+      GI_present = tab["GI", "1"],
+      NonGI_present = tab["NonGI", "1"]
+    )
+
+  }) %>%
+  ungroup() %>%
+  mutate(
+    p_FDR = p.adjust(p_value, method = "BH"),
+    p_label = paste0(
+      "Fisher p = ",
+      sprintf("%.3f", p_value)
+    )
+  )
+
+print(fisher_results, n = Inf)
+
+#Add Fisher's p-values to your heatmap
+
+# Create species labels containing Fisher p-values
+species_labels <- fisher_results %>%
+  mutate(
+    Species_label = paste0(
+      Species,
+      " (Fisher p = ",
+      sprintf("%.3f", p_value),
+      ")"
+    )
+  )
+
+# Named vector for y-axis labels
+label_vector <- setNames(
+  species_labels$Species_label,
+  species_labels$Species
+)
+
+# Add Fisher p-values to existing heatma
+
+Q
+------------------------------------------------------------------------------
+library(dplyr)
+library(ggplot2)
+
+# Create labels using Fisher's exact test results
+species_labels <- fisher_results %>%
+  mutate(
+    Species_label = paste0(
+      Species,
+      " (Fisher p = ",
+      sprintf("%.3f", p_value),
+      ")"
+    )
+  )
+
+# Create named label vector
+label_vector <- setNames(
+  species_labels$Species_label,
+  species_labels$Species
+)
+
+# Verify
+print(label_vector)
+# Add Fisher p-values to existing heatma
+p_heatmap_fisher <- p_heatmap +
+  scale_y_discrete(
+    labels = function(x) {
+      unname(label_vector[as.character(x)])
+    }
+  ) +
+  labs(
+    title = "Parasite abundance across cancer sites",
+    subtitle = paste(
+      "Mean relative abundance by cancer site;",
+      "Fisher's exact test compares prevalence between GI and NonGI"
+    )
+  ) +
+  theme(
+    axis.text.y = element_text(size = 12),
+    plot.margin = margin(10, 10, 10, 10)
+  )
+
+
+species_labels <- fisher_results %>%
+  mutate(
+    Species_label = paste0(
+      Species,
+      " (FDR = ",
+      sprintf("%.3f", p_FDR),
+      ")"
+    )
+  )
+
+label_vector <- setNames(
+  species_labels$Species_label,
+  species_labels$Species
+)
+
+print(p_heatmap_fisher)
+
+p_heatmap_fisher <- p_heatmap_fisher +
+  labs(
+    caption = paste(
+      "Numbers indicate within-site abundance rank;",
+      "percentages indicate mean relative abundance;",
+      "FDR-adjusted Fisher's ≤ 0.05."
+    )
+  ) +
+  theme(
+    plot.caption = element_text(
+      size = 10,
+      face = "italic",
+      hjust = 0,
+      color = "black",
+      margin = margin(t = 15)
+    )
+  )
+
+print(p_heatmap_fisher)
+print(p_heatmap_fisher)
+
+
+ggsave(
+ "Parasite_heatmap_Fisher.tiff",
+  plot = p_heatmap_fisher,
+  width = 18,
+  height = 10,
+  dpi = 300,
+  compression = "lzw",
+  bg = "white"
+)

@@ -1,0 +1,1010 @@
+---
+title: "R Notebook"
+output: html_notebook
+---
+
+This is an [R Markdown](http://rmarkdown.rstudio.com) Notebook. When you execute code within the notebook, the results appear beneath the code. 
+
+Try executing this chunk by clicking the *Run* button within the chunk or by placing your cursor inside it and pressing *Ctrl+Shift+Enter*. 
+
+```{r}
+plot(cars)
+```
+
+Add a new chunk by clicking the *Insert Chunk* button on the toolbar or by pressing *Ctrl+Alt+I*.
+
+When you save the notebook, an HTML file containing the code and output will be saved alongside it (click the *Preview* button or press *Ctrl+Shift+K* to preview the HTML file).
+
+The preview shows you a rendered HTML copy of the contents of the editor. Consequently, unlike *Knit*, *Preview* does not run any R code chunks. Instead, the output of the chunk when it was last run in the editor is displayed.
+
+read.csv("C:\\Users\\hibaorsud\\Desktop\\Gut_Eukaryome\\Lst_Input\\cancer_sites_phyloseq.csv")
+
+# ============================================================
+# Top abundant eukaryotic taxa
+# 1. Overall top 3
+# 2. Top 3 in GI and Non-GI
+# 3. Top 3 within each cancer site
+# 4. Publication figures
+# ============================================================
+
+
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(forcats)
+library(scales)
+
+# ------------------------------------------------------------
+# 1. Read data
+# ------------------------------------------------------------
+
+dat <- read.csv("C:\\Users\\hibaorsud\\Desktop\\Gut_Eukaryome\\Lst_Input\\cancer_sites_phyloseq.csv")
+
+# Inspect
+names(dat)
+dim(dat)
+head(dat)
+
+
+# ------------------------------------------------------------
+# 2. Clean variables
+# ------------------------------------------------------------
+
+names(dat)
+
+dat <- dat %>%
+  mutate(
+    Sample = trimws(as.character(Sample)),
+    Species = trimws(as.character(Species)),
+    Cancer_site = trimws(as.character(`Cancer.site`)),
+    Cancer_type_code = as.character(`Cancer.types`),
+
+    # Based on the coding in this dataset:
+    # 0 = GI
+    # 1 = Non-GI
+    Cancer_group = case_when(
+      Cancer_type_code == "0" ~ "GI",
+      Cancer_type_code == "1" ~ "Non-GI",
+      TRUE ~ NA_character_
+    ),
+
+    Relative_abundance =
+      as.numeric(`R..Abundance`)
+  ) %>%
+  filter(
+    !is.na(Sample),
+    Sample != "",
+    !is.na(Species),
+    Species != "",
+    !is.na(Relative_abundance)
+  )
+
+
+# ------------------------------------------------------------
+# 3. Check sample distribution
+# ------------------------------------------------------------
+
+cat("\nNumber of unique samples:\n")
+print(n_distinct(dat$Sample))
+
+cat("\nSamples by GI/Non-GI group:\n")
+
+dat %>%
+  distinct(Sample, Cancer_group) %>%
+  count(Cancer_group) %>%
+  print()
+
+
+cat("\nSamples by cancer site:\n")
+
+site_sample_counts <- dat %>%
+  distinct(
+    Sample,
+    Cancer_group,
+    Cancer_site
+  ) %>%
+  count(
+    Cancer_group,
+    Cancer_site,
+    name = "n_samples"
+  ) %>%
+  arrange(
+    Cancer_group,
+    desc(n_samples)
+  )
+
+print(site_sample_counts)
+
+
+# ------------------------------------------------------------
+# 4. Aggregate ASVs to species WITHIN each sample
+# ------------------------------------------------------------
+
+# This is important because several ASVs may belong
+# to the same species.
+
+species_sample <- dat %>%
+  group_by(
+    Sample,
+    Cancer_group,
+    Cancer_site,
+    Species
+  ) %>%
+  summarise(
+    Relative_abundance =
+      sum(
+        Relative_abundance,
+        na.rm = TRUE
+      ),
+    .groups = "drop"
+  )
+
+
+# ------------------------------------------------------------
+# 5. Optional check that relative abundance sums are sensible
+# ------------------------------------------------------------
+
+sample_ra_check <- species_sample %>%
+  group_by(Sample) %>%
+  summarise(
+    Total_RA =
+      sum(Relative_abundance),
+    .groups = "drop"
+  )
+
+summary(sample_ra_check$Total_RA)
+
+print(sample_ra_check)
+
+
+# ------------------------------------------------------------
+# 6. OVERALL top 3 taxa
+# ------------------------------------------------------------
+
+overall_summary <- species_sample %>%
+
+  # Important:
+  # Add explicit zeros when a species is absent from a sample.
+  complete(
+    Sample,
+    Species,
+    fill = list(
+      Relative_abundance = 0
+    )
+  ) %>%
+
+  group_by(Species) %>%
+
+  summarise(
+    Mean_relative_abundance =
+      mean(
+        Relative_abundance,
+        na.rm = TRUE
+      ),
+
+    Median_relative_abundance =
+      median(
+        Relative_abundance,
+        na.rm = TRUE
+      ),
+
+    SD_relative_abundance =
+      sd(
+        Relative_abundance,
+        na.rm = TRUE
+      ),
+
+    .groups = "drop"
+  ) %>%
+
+  arrange(
+    desc(Mean_relative_abundance)
+  )
+
+
+top3_overall <- overall_summary %>%
+  slice_head(n = 3)
+
+
+cat("\nTOP 3 TAXA OVERALL:\n")
+print(top3_overall)
+
+
+# ------------------------------------------------------------
+# 7. TOP 3 taxa in GI and Non-GI
+# ------------------------------------------------------------
+
+# Create all sample x species combinations inside each group
+sample_group_info <- species_sample %>%
+  distinct(
+    Sample,
+    Cancer_group
+  )
+
+all_species <- sort(
+  unique(species_sample$Species)
+)
+
+
+group_complete <- tidyr::expand_grid(
+  sample_group_info,
+  Species = all_species
+) %>%
+
+  left_join(
+    species_sample %>%
+      select(
+        Sample,
+        Cancer_group,
+        Species,
+        Relative_abundance
+      ),
+    by = c(
+      "Sample",
+      "Cancer_group",
+      "Species"
+    )
+  ) %>%
+
+  mutate(
+    Relative_abundance =
+      replace_na(
+        Relative_abundance,
+        0
+      )
+  )
+
+
+group_summary <- group_complete %>%
+  group_by(
+    Cancer_group,
+    Species
+  ) %>%
+
+  summarise(
+    Mean_relative_abundance =
+      mean(Relative_abundance),
+
+    Median_relative_abundance =
+      median(Relative_abundance),
+
+    SD_relative_abundance =
+      sd(Relative_abundance),
+
+    Prevalence_n =
+      sum(Relative_abundance > 0),
+
+    n_samples =
+      n_distinct(Sample),
+
+    Prevalence_percent =
+      100 *
+      Prevalence_n /
+      n_samples,
+
+    .groups = "drop"
+  )
+
+
+top3_by_group <- group_summary %>%
+  group_by(Cancer_group) %>%
+  slice_max(
+    order_by = Mean_relative_abundance,
+    n = 3,
+    with_ties = FALSE
+  ) %>%
+  ungroup() %>%
+  arrange(
+    Cancer_group,
+    desc(Mean_relative_abundance)
+  )
+
+
+cat("\nTOP 3 TAXA BY CANCER GROUP:\n")
+
+print(top3_by_group)
+
+
+
+# ------------------------------------------------------------
+# 8. TOP 3 taxa within EACH cancer site
+# ------------------------------------------------------------
+
+sample_site_info <- species_sample %>%
+  distinct(
+    Sample,
+    Cancer_group,
+    Cancer_site
+  )
+
+
+site_complete <- tidyr::expand_grid(
+  sample_site_info,
+  Species = all_species
+) %>%
+
+  left_join(
+    species_sample %>%
+      select(
+        Sample,
+        Cancer_group,
+        Cancer_site,
+        Species,
+        Relative_abundance
+      ),
+    by = c(
+      "Sample",
+      "Cancer_group",
+      "Cancer_site",
+      "Species"
+    )
+  ) %>%
+
+  mutate(
+    Relative_abundance =
+      replace_na(
+        Relative_abundance,
+        0
+      )
+  )
+
+
+site_summary <- site_complete %>%
+  group_by(
+    Cancer_group,
+    Cancer_site,
+    Species
+  ) %>%
+
+  summarise(
+    Mean_relative_abundance =
+      mean(Relative_abundance),
+
+    Median_relative_abundance =
+      median(Relative_abundance),
+
+    SD_relative_abundance =
+      sd(Relative_abundance),
+
+    Prevalence_n =
+      sum(Relative_abundance > 0),
+
+    n_samples =
+      n_distinct(Sample),
+
+    Prevalence_percent =
+      100 *
+      Prevalence_n /
+      n_samples,
+
+    .groups = "drop"
+  )
+
+
+top3_by_site <- site_summary %>%
+  group_by(
+    Cancer_group,
+    Cancer_site
+  ) %>%
+
+  slice_max(
+    order_by =
+      Mean_relative_abundance,
+    n = 3,
+    with_ties = FALSE
+  ) %>%
+
+  ungroup() %>%
+
+  arrange(
+    Cancer_group,
+    Cancer_site,
+    desc(
+      Mean_relative_abundance
+    )
+  )
+
+
+# Add ranking within cancer site
+top3_by_site <- top3_by_site %>%
+  group_by(
+    Cancer_group,
+    Cancer_site
+  ) %>%
+
+  mutate(
+    Rank =
+      row_number()
+  ) %>%
+
+  ungroup()
+
+
+cat("\nTOP 3 TAXA BY CANCER SITE:\n")
+
+print(top3_by_site)
+
+
+# ------------------------------------------------------------
+# 9. Publication-friendly tables
+# ------------------------------------------------------------
+
+overall_table <- top3_overall %>%
+  transmute(
+    Rank = row_number(),
+    Taxon = Species,
+    `Mean relative abundance (%)` =
+      100 * Mean_relative_abundance,
+    `Median relative abundance (%)` =
+      100 * Median_relative_abundance,
+    `SD (%)` =
+      100 * SD_relative_abundance
+  )
+
+
+group_table <- top3_by_group %>%
+  group_by(Cancer_group) %>%
+  mutate(Rank = row_number()) %>%
+  ungroup() %>%
+  transmute(
+    Cancer_group,
+    Rank,
+    Taxon = Species,
+    `Mean relative abundance (%)` =
+      100 * Mean_relative_abundance,
+    `Prevalence (%)` =
+      Prevalence_percent,
+    n_samples
+  )
+
+
+site_table <- top3_by_site %>%
+  transmute(
+    Cancer_group,
+    Cancer_site,
+    n_samples,
+    Rank,
+    Taxon = Species,
+    `Mean relative abundance (%)` =
+      100 * Mean_relative_abundance,
+    `Prevalence (%)` =
+      Prevalence_percent
+  )
+
+
+cat("\nOVERALL TABLE:\n")
+print(overall_table)
+
+cat("\nGROUP TABLE:\n")
+print(group_table)
+
+cat("\nSITE TABLE:\n")
+print(site_table)
+
+
+# ------------------------------------------------------------
+# 10. FIGURE A:
+#     Overall top 3 taxa
+# ------------------------------------------------------------
+
+p_overall <- top3_overall %>%
+  mutate(
+    Species =
+      fct_reorder(
+        Species,
+        Mean_relative_abundance
+      )
+  ) %>%
+
+  ggplot(
+    aes(
+      x = Mean_relative_abundance * 100,
+      y = Species
+    )
+  ) +
+
+  geom_col(
+    width = 0.7
+  ) +
+
+  labs(
+    x = "Mean relative abundance (%)",
+    y = NULL,
+    title =
+      "Top three most abundant eukaryotic taxa overall"
+  ) +
+
+  theme_classic(
+    base_size = 14
+  ) +
+
+  theme(
+    axis.text.y =
+      element_text(
+        face = "italic"
+      ),
+
+    plot.title =
+      element_text(
+        face = "bold"
+      )
+  )
+
+p_overall
+
+
+# ------------------------------------------------------------
+# 11. FIGURE B:
+#     Top 3 taxa in GI vs Non-GI
+# ------------------------------------------------------------
+
+p_group <- top3_by_group %>%
+
+  mutate(
+    Taxon_group =
+      paste(
+        Cancer_group,
+        Species,
+        sep = "___"
+      ),
+
+    Taxon_group =
+      reorder(
+        Taxon_group,
+        Mean_relative_abundance
+      )
+  ) %>%
+
+  ggplot(
+    aes(
+      x =
+        Mean_relative_abundance * 100,
+
+      y =
+        Taxon_group,
+
+      fill =
+        Cancer_group
+    )
+  ) +
+
+  geom_col(
+    width = 0.7,
+    show.legend = FALSE
+  ) +
+
+  facet_wrap(
+    ~ Cancer_group,
+    scales = "free_y",
+    ncol = 1
+  ) +
+
+  scale_y_discrete(
+    labels = function(x) {
+      sub(
+        "^.*___",
+        "",
+        x
+      )
+    }
+  ) +
+
+  labs(
+    x = "Mean relative abundance (%)",
+    y = NULL,
+    title =
+      "Most abundant eukaryotic taxa by cancer group"
+  ) +
+
+  theme_classic(
+    base_size = 14
+  ) +
+
+  theme(
+    axis.text.y =
+      element_text(
+        face = "italic"
+      ),
+
+    strip.text =
+      element_text(
+        face = "bold",
+        size = 14
+      ),
+
+    plot.title =
+      element_text(
+        face = "bold"
+      )
+  )
+
+p_group
+
+
+# ------------------------------------------------------------
+# 12. BEST MAIN FIGURE:
+#     Heatmap of top taxa across cancer sites
+# ------------------------------------------------------------
+
+# Include every species that appears in the top 3
+# of at least one cancer site.
+
+heatmap_species <- unique(
+  top3_by_site$Species
+)
+
+
+heatmap_df <- site_summary %>%
+  filter(
+    Species %in%
+      heatmap_species
+  ) %>%
+
+  mutate(
+    Mean_RA_percent =
+      100 *
+      Mean_relative_abundance,
+
+    Site_label =
+      paste0(
+        Cancer_site,
+        "\n",
+        "(",
+        Cancer_group,
+        ", n=",
+        n_samples,
+        ")"
+      )
+  )
+
+
+# Order sites:
+# GI first, then Non-GI
+site_order <- site_sample_counts %>%
+  mutate(
+    Cancer_group =
+      factor(
+        Cancer_group,
+        levels = c(
+          "GI",
+          "Non-GI"
+        )
+      )
+  ) %>%
+
+  arrange(
+    Cancer_group,
+    desc(n_samples),
+    Cancer_site
+  ) %>%
+
+  mutate(
+    Site_label =
+      paste0(
+        Cancer_site,
+        "\n",
+        "(",
+        Cancer_group,
+        ", n=",
+        n_samples,
+        ")"
+      )
+  ) %>%
+
+  pull(Site_label)
+
+
+heatmap_df$Site_label <- factor(
+  heatmap_df$Site_label,
+  levels = site_order
+)
+
+
+# Order taxa by their overall mean abundance
+species_order <- overall_summary %>%
+  filter(
+    Species %in%
+      heatmap_species
+  ) %>%
+  arrange(
+    Mean_relative_abundance
+  ) %>%
+  pull(Species)
+
+
+heatmap_df$Species <- factor(
+  heatmap_df$Species,
+  levels = species_order
+)
+
+
+p_heatmap <- ggplot(
+  heatmap_df,
+  aes(
+    x = Site_label,
+    y = Species,
+    fill = Mean_RA_percent
+  )
+) +
+
+  geom_tile(
+    color = "white",
+    linewidth = 0.4
+  ) +
+
+  scale_fill_gradient(
+    low = "white",
+    high = "#B2182B",
+    name =
+      "Mean relative\nabundance (%)"
+  ) +
+
+  labs(
+    x = NULL,
+    y = NULL,
+    title =
+      "Eukaryotic taxon abundance across cancer sites",
+    subtitle =
+      "Taxa appearing among the three most abundant species in at least one cancer site"
+  ) +
+
+  theme_minimal(
+    base_size = 13
+  ) +
+
+  theme(
+    panel.grid =
+      element_blank(),
+
+    axis.text.x =
+      element_text(
+        angle = 55,
+        hjust = 1,
+        vjust = 1,
+        size = 10
+      ),
+
+    axis.text.y =
+      element_text(
+        face = "italic",
+        size = 11
+      ),
+
+    plot.title =
+      element_text(
+        face = "bold",
+        size = 17
+      ),
+
+    plot.subtitle =
+      element_text(
+        size = 11
+      ),
+
+    legend.title =
+      element_text(
+        face = "bold"
+      )
+  )
+
+
+p_heatmap
+
+
+# ------------------------------------------------------------
+# 13. OPTIONAL:
+#     Put rank numbers only on cells that are top 3
+# ------------------------------------------------------------
+
+heatmap_rank <- top3_by_site %>%
+  mutate(
+    Site_label =
+      paste0(
+        Cancer_site,
+        "\n",
+        "(",
+        Cancer_group,
+        ", n=",
+        n_samples,
+        ")"
+      )
+  )
+
+
+p_heatmap_ranked <- p_heatmap +
+
+  geom_text(
+    data = heatmap_rank,
+    aes(
+      x = Site_label,
+      y = Species,
+      label = Rank
+    ),
+    inherit.aes = FALSE,
+    size = 3.5,
+    fontface = "bold",
+    color = "gray"
+  ) +
+
+  labs(
+    caption =
+      "Numbers indicate rank among the three most abundant taxa within each cancer site."
+  )
+
+
+p_heatmap_ranked
+--------------------------------------------------------------
+# Join rank information onto the heatmap data
+heatmap_label_df <- heatmap_df %>%
+  left_join(
+    top3_by_site %>%
+      select(
+        Cancer_group,
+        Cancer_site,
+        Species,
+        Rank
+      ),
+    by = c(
+      "Cancer_group",
+      "Cancer_site",
+      "Species"
+    )
+  ) %>%
+  mutate(
+    Label = case_when(
+      !is.na(Rank) & Mean_RA_percent > 0 ~
+        paste0(
+          Rank,
+          "\n",
+          sprintf("%.1f%%", Mean_RA_percent)
+        ),
+
+      Mean_RA_percent > 0 ~
+        sprintf("%.1f%%", Mean_RA_percent),
+
+      TRUE ~ ""
+    )
+  )
+  
+p_heatmap_abundance <- ggplot(
+  heatmap_label_df,
+  aes(
+    x = Site_label,
+    y = Species,
+    fill = Mean_RA_percent
+  )
+) +
+
+  geom_tile(
+    color = "white",
+    linewidth = 0.4
+  ) +
+
+  geom_text(
+    aes(label = Label),
+    size = 3.2,
+    color = "gray25",
+    lineheight = 0.9
+  ) +
+
+  scale_fill_gradient(
+    low = "white",
+    high = "#B2182B",
+    name = "Mean relative\nabundance (%)"
+  ) +
+
+  labs(
+    x = NULL,
+    y = NULL,
+    title = "Eukaryotic taxon abundance across cancer sites",
+    subtitle =
+      "Taxa appearing among the three most abundant species in at least one cancer site",
+    caption =
+      "Numbers indicate within-site abundance rank; percentages indicate mean relative abundance."
+  ) +
+
+  theme_minimal(
+    base_size = 13
+  ) +
+
+  theme(
+    panel.grid = element_blank(),
+
+    axis.text.x = element_text(
+      angle = 55,
+      hjust = 1,
+      vjust = 1,
+      size = 10
+    ),
+
+    axis.text.y = element_text(
+      face = "italic",
+      size = 11
+    ),
+
+    plot.title = element_text(
+      face = "bold",
+      size = 17
+    ),
+
+    plot.subtitle = element_text(
+      size = 11
+    ),
+
+    plot.caption = element_text(
+      size = 10,
+      hjust = 0
+    ),
+
+    legend.title = element_text(
+      face = "bold"
+    )
+  )
+
+p_heatmap_abundance  
+
+# ------------------------------------------------------------
+# 14. Save figures
+# ------------------------------------------------------------
+
+ggsave(
+  "Top3_overall_taxa.tiff",
+  p_overall,
+  width = 8,
+  height = 5,
+  units = "in",
+  dpi = 600,
+  compression = "lzw"
+)
+
+ggsave(
+  "Top3_GI_NonGI_taxa.tiff",
+  p_group,
+  width = 8,
+  height = 7,
+  units = "in",
+  dpi = 600,
+  compression = "lzw"
+)
+
+ggsave(
+  "Cancer_site_taxa_heatmap.tiff",
+  p_heatmap_ranked,
+  width = 15,
+  height = 8,
+  units = "in",
+  dpi = 600,
+  compression = "lzw"
+)
+
+ggsave(
+  "Cancer_site_taxa_heatmap_ratio.tiff",
+  p_heatmap_abundance,
+  width = 15,
+  height = 8,
+  units = "in",
+  dpi = 600,
+  compression = "lzw"
+)
+
+# ------------------------------------------------------------
+# 15. Export results
+# ------------------------------------------------------------
+
+write.csv(
+  overall_table,
+  "Top3_taxa_overall.csv",
+  row.names = FALSE
+)
+
+write.csv(
+  group_table,
+  "Top3_taxa_GI_NonGI.csv",
+  row.names = FALSE
+)
+
+write.csv(
+  site_table,
+  "Top3_taxa_by_cancer_site.csv",
+  row.names = FALSE
+)

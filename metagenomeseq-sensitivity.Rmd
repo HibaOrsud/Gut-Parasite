@@ -1,0 +1,1412 @@
+---
+title: "R Notebook"
+output: html_notebook
+---
+
+This is an [R Markdown](http://rmarkdown.rstudio.com) Notebook. When you execute code within the notebook, the results appear beneath the code. 
+
+Try executing this chunk by clicking the *Run* button within the chunk or by placing your cursor inside it and pressing *Ctrl+Shift+Enter*. 
+
+```{r}
+plot(cars)
+```
+
+Add a new chunk by clicking the *Insert Chunk* button on the toolbar or by pressing *Ctrl+Alt+I*.
+
+When you save the notebook, an HTML file containing the code and output will be saved alongside it (click the *Preview* button or press *Ctrl+Shift+K* to preview the HTML file).
+
+The preview shows you a rendered HTML copy of the contents of the editor. Consequently, unlike *Knit*, *Preview* does not run any R code chunks. Instead, the output of the chunk when it was last run in the editor is displayed.
+
+if (!requireNamespace("BiocManager", quietly = TRUE))
+  install.packages("BiocManager")
+
+BiocManager::install(c(
+  "phyloseq",
+  "metagenomeSeq",
+  "limma"
+))
+n
+install.packages(c("ggplot2", "dplyr"))
+
+library(phyloseq)
+library(metagenomeSeq)
+library(limma)
+library(ggplot2)
+library(dplyr)
+
+#2. Prepare your phyloseq object
+# Use your existing phyloseq object
+ps <- physeq
+
+# Inspect
+ps
+sample_variables(ps)
+rank_names(ps)
+
+# Check cancer groups
+table(
+  sample_data(ps)$Cancer.types,
+  useNA = "ifany"
+)
+
+# Check raw count values
+otu <- as(otu_table(ps), "matrix")
+
+if (!taxa_are_rows(ps)) {
+  otu <- t(otu)
+}
+
+summary(as.vector(otu))
+
+# Confirm these are raw, nonnegative integer counts
+stopifnot(
+  all(is.finite(otu)),
+  all(otu >= 0),
+  all(abs(otu - round(otu)) < 1e-8)
+)
+
+#3. Aggregate parasites at species level; Your dataset contains multiple OTUs assigned to the same parasite species, such as Blastocystis subtype 2.For species-level differential abundance, aggregate those OTUs before testing.
+
+# Aggregate raw counts at species level
+ps_species <- tax_glom(
+  ps,
+  taxrank = "Species",
+  NArm = FALSE
+)
+
+# Remove taxa with zero total counts
+ps_species <- prune_taxa(
+  taxa_sums(ps_species) > 0,
+  ps_species
+)
+
+# Inspect
+ps_species
+
+
+meta <- data.frame(
+  sample_data(ps_species)
+)
+
+meta$Cancer.types <- factor(
+  trimws(as.character(meta$Cancer.types)),
+  levels = c("GI", "NonGI")
+)
+
+meta$gender <- factor(meta$gender)
+meta$BMI <- factor(meta$BMI)
+meta$Chemotherapy <- factor(meta$Chemotherapy)
+meta$age <- as.numeric(as.character(meta$age))
+
+#4. Prepare clinical metadata; We will compare NonGI against GI, with GI as the reference.
+
+# Check missing data
+colSums(is.na(
+  meta[, c(
+    "Cancer.types",
+    "age",
+    "gender",
+    "BMI",
+    "Chemotherapy"
+  )]
+))
+
+# Keep samples with complete clinical information
+keep <- complete.cases(
+  meta[, c(
+    "Cancer.types",
+    "age",
+    "gender",
+    "BMI",
+    "Chemotherapy"
+  )]
+)
+
+ps_species <- prune_samples(
+  rownames(meta)[keep],
+  ps_species
+)
+
+ps_species <- prune_taxa(
+  taxa_sums(ps_species) > 0,
+  ps_species
+)
+
+# Update metadata
+meta <- data.frame(sample_data(ps_species))
+
+meta$Cancer.types <- factor(
+  trimws(as.character(meta$Cancer.types)),
+  levels = c("GI", "NonGI")
+)
+
+meta$gender <- factor(meta$gender)
+meta$BMI <- factor(meta$BMI)
+meta$Chemotherapy <- factor(meta$Chemotherapy)
+meta$age <- as.numeric(as.character(meta$age))
+
+table(meta$Cancer.types)
+
+#5. Apply a low-prevalence filter. For a sensitivity analysis, we can retain parasites detected in at least 3 samples.This is an illustrative filtering threshold, not a universally optimal one. With only 30 samples, filtering decisions can materially affect the results
+
+# Count samples where each species is detected
+prevalence <- apply(
+  otu_table(ps_species),
+  if (taxa_are_rows(ps_species)) 1 else 2,
+  function(x) sum(x > 0)
+)
+
+# Retain taxa present in >= 3 samples
+ps_filtered <- prune_taxa(
+  names(prevalence)[prevalence >= 3],
+  ps_species
+)
+
+# Check retained taxa
+ntaxa(ps_filtered)
+taxa_names(ps_filtered)
+
+#For a sensitivity analysis, it is useful to repeat the analysis with different prevalence thresholds, such as 2 and 3 samples, and compare the results.
+
+#6. Convert phyloseq to metagenomeSeq. The phyloseq package provides a conversion function specifically for this purpose.
+
+# Convert to MRexperiment
+mgs <- phyloseq_to_metagenomeSeq(
+  ps_filtered
+)
+
+# Inspect
+mgs
+
+# Check count matrix
+dim(MRcounts(mgs))
+
+#7. CSS normalization. Cumulative sum scaling accounts for differences in sequencing depth while reducing the influence of highly abundant features
+
+# Calculate CSS normalization percentile
+p <- cumNormStatFast(mgs)
+
+# Normalize
+mgs <- cumNorm(
+  mgs,
+  p = p
+)
+
+# Check normalization factors
+normFactors(mgs)
+
+#8. Fit multivariable-adjusted ZIG model; We will use the same adjustment variables as in your alpha diversity analysis:\[\text{Parasite abundance} \sim\text{Cancertype}+\text{Age}+\text{Gender}+\text{BMI}+\text{Chemotherapy}
+\]
+
+# Extract metadata in MRexperiment sample order
+metadata <- Biobase::pData(mgs)
+
+metadata$Cancer.types <- factor(
+  trimws(as.character(metadata$Cancer.types)),
+  levels = c("GI", "NonGI")
+)
+
+metadata$gender <- factor(metadata$gender)
+metadata$BMI <- factor(metadata$BMI)
+metadata$Chemotherapy <- factor(metadata$Chemotherapy)
+metadata$age <- as.numeric(
+  as.character(metadata$age)
+)
+
+# Design matrix
+mod <- model.matrix(
+  ~ Cancer.types + age + gender + BMI + Chemotherapy,
+  data = metadata
+)
+
+# Check model matrix
+colnames(mod)
+qr(mod)$rank
+ncol(mod)
+
+stopifnot(
+  nrow(mod) == ncol(MRcounts(mgs)),
+  qr(mod)$rank == ncol(mod),
+  nrow(mod) > ncol(mod)
+)
+
+# Fit zero-inflated Gaussian model
+#fitZig() estimates differential abundance using a zero-inflated mixture model.
+
+zig_fit <- fitZig(
+  obj = mgs,
+  mod = mod,
+  useCSSoffset = TRUE
+)
+
+#9. Extract differential abundance results
+# Identify the cancer-group coefficient
+coef_name <- "Cancer.typesNonGI"
+
+stopifnot(
+  coef_name %in% colnames(mod)
+)
+
+# Extract moderated model results
+class(zig_fit)
+slotNames(zig_fit)
+
+class(zig_fit@fit)
+colnames(zig_fit@fit$coefficients)
+# Extract fitted model
+fit <- zig_fit@fit
+
+# Apply empirical Bayes moderation
+fit <- limma::eBayes(fit)
+
+# Extract differential abundance results
+coef_name <- "Cancer.typesNonGI"
+
+results <- limma::topTable(
+  fit,
+  coef = coef_name,
+  number = Inf,
+  adjust.method = "BH",
+  sort.by = "P"
+)
+
+# Display results
+print(results)
+
+
+
+>The most important output columns are:
+#Column	Interpretation
+#logFC	Estimated NonGI versus GI difference on the model's log scale
+#P.Value	Unadjusted p-value
+#adj.P.Val	Benjamini–Hochberg FDR-adjusted p-value
+#Species	Parasite species
+#Positive logFC indicates higher modeled abundance in NonGI relative to GI; negative values indicate higher modeled abundance in GI.
+
+#10. Identify significant parasites
+
+significant_taxa <- results %>%
+  filter(
+    !is.na(adj.P.Val),
+    adj.P.Val <= 0.05
+  )
+
+print(significant_taxa)
+
+cat(
+  "Number of significant taxa:",
+  nrow(significant_taxa),
+  "\n"
+)
+
+#11. Create a volcano plot
+
+volcano_df <- results %>%
+  mutate(
+    Significant = ifelse(
+      adj.P.Val <= 0.05,
+      "FDR <= 0.05",
+      "Not significant"
+    ),
+    neg_log10_FDR = -log10(
+      pmax(adj.P.Val, .Machine$double.xmin)
+    )
+  )
+
+p_volcano <- ggplot(
+  volcano_df,
+  aes(
+    x = logFC,
+    y = neg_log10_FDR,
+    color = Significant
+  )
+) +
+  geom_point(
+    size = 3,
+    alpha = 0.85
+  ) +
+  geom_hline(
+    yintercept = -log10(0.05),
+    linetype = "dashed"
+  ) +
+  geom_vline(
+    xintercept = 0,
+    linetype = "dotted"
+  ) +
+  scale_color_manual(
+    values = c(
+      "FDR <= 0.05" = "#D73027",
+      "Not significant" = "grey60"
+    )
+  ) +
+  labs(
+    title = "Differential parasite abundance: NonGI vs GI",
+    subtitle = "metagenomeSeq ZIG model with CSS normalization",
+    x = "Model-estimated log2 fold change (NonGI vs GI)",
+    y = "-log10(FDR-adjusted p-value)",
+    color = NULL
+  ) +
+  theme_bw(base_size = 14) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    legend.position = "bottom"
+  )
+
+print(p_volcano)
+
+////////////////////////////////////////////////////#highlight species
+library(ggplot2)
+library(dplyr)
+library(ggrepel)
+
+
+library(dplyr)
+
+# Create taxonomy information
+tax_info <- data.frame(
+  phyloseq::tax_table(ps_filtered)
+)
+
+tax_info$TaxonID <- rownames(tax_info)
+
+# Create volcano dataframe from original results
+volcano_df <- results %>%
+  mutate(
+    TaxonID = rownames(results),
+    neg_log10_FDR = -log10(adj.P.Val)
+  )
+
+# Join species names
+volcano_df <- volcano_df %>%
+  dplyr::left_join(
+    tax_info %>%
+      dplyr::select(TaxonID, Species),
+    by = "TaxonID"
+  ) %>%
+  mutate(
+    Label = paste0(
+      Species, " (", TaxonID, ")"
+    )
+  )
+
+# Check results
+print(
+  volcano_df %>%
+    dplyr::select(
+      TaxonID,
+      Species,
+      logFC,
+      P.Value,
+      adj.P.Val,
+      Label
+    )
+)
+
+
+
+library(ggplot2)
+library(ggrepel)
+
+volcano_df <- volcano_df %>%
+  mutate(
+    Highlight = ifelse(
+      TaxonID %in% c("OTU15", "OTU20"),
+      "Largest positive effects",
+      "Other taxa"
+    )
+  )
+
+p_volcano_labeled <- ggplot(
+  volcano_df,
+  aes(
+    x = logFC,
+    y = neg_log10_FDR
+  )
+) +
+  geom_point(
+    aes(color = Highlight),
+    size = 4.5
+  ) +
+  geom_text_repel(
+    aes(label = Label),
+    size = 4.5,
+    face = "bold.italic",
+    max.overlaps = Inf
+  ) +
+  geom_vline(
+    xintercept = 0,
+    linetype = "dashed"
+  ) +
+  geom_hline(
+    yintercept = -log10(0.05),
+    linetype = "dashed"
+  ) +
+  scale_color_manual(
+    values = c(
+      "Largest positive effects" = "#D95F02",
+      "Other taxa" = "grey60"
+    )
+  ) +
+  labs(
+    title = "Differential parasite abundance: NonGI vs GI",
+    subtitle = "metagenomeSeq ZIG sensitivity analysis",
+    x = "Estimated log fold change (NonGI vs GI)",
+    y = expression(-log[10]("FDR-adjusted p-value")),
+    color = NULL,
+    caption = "Highlighted taxa have the largest positive estimated effects; none reached FDR <= 0.05."
+  ) +
+  theme_bw(base_size = 15) +
+  theme(
+    legend.position = "bottom",
+    plot.title = element_text(face = "bold")
+  )
+
+print(p_volcano_labeled)
+
+ggsave(
+  "metagenomeSeq_volcano.tiff",
+  plot = p_volcano_labeled,
+  width = 9,
+  height = 7,
+  dpi = 300,
+  compression = "lzw"
+)
+
+
+---------------------------------------------------------------------
+library(ggplot2)
+library(ggrepel)
+library(dplyr)
+
+# Classify direction of estimated abundance
+volcano_df <- volcano_df %>%
+  mutate(
+    Direction = case_when(
+      logFC < 0 ~ "Higher in GI",
+      logFC > 0 ~ "Higher in NonGI",
+      TRUE ~ "No difference"
+    )
+  )
+
+p_volcano_labeled <- ggplot(
+  volcano_df,
+  aes(
+    x = logFC,
+    y = neg_log10_FDR
+  )
+) +
+  geom_point(
+    aes(color = Direction),
+    size = 4.5,
+    alpha = 0.85
+  ) +
+  geom_text_repel(
+    aes(label = Label),
+    size = 4,
+    fontface = "bold.italic",
+    max.overlaps = Inf,
+    box.padding = 0.6,
+    point.padding = 0.4
+  ) +
+  geom_vline(
+    xintercept = 0,
+    linetype = "dashed",
+    color = "black"
+  ) +
+  geom_hline(
+    yintercept = -log10(0.05),
+    linetype = "dashed",
+    color = "grey50"
+  ) +
+  scale_color_manual(
+    values = c(
+      "Higher in GI" = "#00BA38",
+      "Higher in NonGI" = "#F8766D",
+      "No difference" = "grey60"
+    )
+  ) +
+  labs(
+    title = "Differential parasite abundance: NonGI vs GI",
+    subtitle = "metagenomeSeq ZIG sensitivity analysis",
+    x = "Estimated log fold change (NonGI vs GI)",
+    y = expression(-log[10]("FDR-adjusted p-value")),
+    color = "Direction",
+    caption = paste(
+      "Positive logFC: higher estimated abundance in NonGI;",
+      "negative logFC: higher estimated abundance in GI.",
+      "No taxa reached FDR-adjusted p <= 0.05."
+    )
+  ) +
+  theme_bw(base_size = 15) +
+  theme(
+    legend.position = "bottom",
+    plot.title = element_text(face = "bold"),
+    plot.caption = element_text(
+      size = 10,
+      hjust = 0
+    ),
+    panel.grid.minor = element_blank()
+  )
+
+print(p_volcano_labeled)
+______________________________________________________________#verify 
+# Check normalization factors
+metagenomeSeq::normFactors(mgs)
+
+# Inspect fitted object
+class(zig_fit)
+
+#2. Verify that CSS normalization was used
+
+# Inspect the fitted model call, if available
+slotNames(zig_fit)
+
+# Check stored normalization factors
+summary(metagenomeSeq::normFactors(mgs))
+
+# Check whether normalized counts can be extracted
+css_counts <- metagenomeSeq::MRcounts(
+  mgs,
+  norm = TRUE,
+  log = FALSE
+)
+
+summary(as.vector(css_counts))
+
+# Inspect the model fit
+class(zig_fit@fit)
+
+#Also check the exact code you used to fit the model.If you ran:
+
+zig_fit <- fitZig(
+  obj = mgs,
+  mod = mod,
+  useCSSoffset = TRUE
+)
+
+#and the model completed successfully using valid CSS factors, then you can describe it as a CSS-offset ZIG analysis.
+
+zig_fit <- fitZig(
+  obj = mgs,
+  mod = mod,
+  useCSSoffset = FALSE
+)
+
+#then you should not label the model as CSS-normalized, even though mgs contains normalization factors.
+#3. Check normalization and sparsity; Because cumNormStatFast() previously failed, I recommend checking the original problem:
+
+# Number of detected parasite features per sample
+detected <- colSums(
+  MRcounts(mgs, norm = FALSE) > 0
+)
+
+table(detected)
+
+# Number of samples with <= 1 detected feature
+sum(detected <= 1)
+
+# Examine normalization factors
+nf <- metagenomeSeq::normFactors(mgs)
+
+summary(nf)
+
+# Compare factors with sequencing depth
+data.frame(
+  Sample = names(nf),
+  Detected_taxa = detected[names(nf)],
+  Library_size = colSums(
+    MRcounts(mgs, norm = FALSE)
+  )[names(nf)],
+  CSS_factor = as.numeric(nf)
+)
+
+#Important: Save both models separatel. Instead of repeatedly overwriting zig_fit, create two objects:
+library(metagenomeSeq)
+library(limma)
+library(dplyr)
+
+# Model 1: With CSS normalization offsets
+zig_css <- fitZig(
+  obj = mgs,
+  mod = mod,
+  useCSSoffset = TRUE
+)
+
+# Model 2: Without CSS offsets
+zig_no_css <- fitZig(
+  obj = mgs,
+  mod = mod,
+  useCSSoffset = FALSE
+)
+
+
+# Extract results from CSS model
+fit_css <- limma::eBayes(zig_css@fit)
+
+results_css <- limma::topTable(
+  fit_css,
+  coef = "Cancer.typesNonGI",
+  number = Inf,
+  adjust.method = "BH"
+)
+
+# Extract results from non-CSS model
+fit_no_css <- limma::eBayes(zig_no_css@fit)
+
+results_no_css <- limma::topTable(
+  fit_no_css,
+  coef = "Cancer.typesNonGI",
+  number = Inf,
+  adjust.method = "BH"
+)
+
+# Add OTU identifiers
+results_css$OTU <- rownames(results_css)
+results_no_css$OTU <- rownames(results_no_css)
+
+# Compare both models
+comparison <- results_css %>%
+  dplyr::select(
+    OTU,
+    logFC_CSS = logFC,
+    p_CSS = P.Value,
+    FDR_CSS = adj.P.Val
+  ) %>%
+  left_join(
+    results_no_css %>%
+      dplyr::select(
+        OTU,
+        logFC_noCSS = logFC,
+        p_noCSS = P.Value,
+        FDR_noCSS = adj.P.Val
+      ),
+    by = "OTU"
+  ) %>%
+  mutate(
+    Same_direction =
+      sign(logFC_CSS) == sign(logFC_noCSS)
+  )
+
+print(comparison)
+
+# CSS model
+summary(zig_css@fit$coefficients)
+summary(zig_css@fit$sigma)
+summary(zig_css@fit$df.residual)
+
+# Check for non-finite estimates
+sum(!is.finite(zig_css@fit$coefficients))
+
+# Check the number of active features remaining
+zig_css@stillActive
+
+# Compare effect directions
+table(comparison$Same_direction)
+
+##For manuscript:
+
+#1. Main manuscript figure: CSS-offset ZIG results,Use your existing results_css dataframe.
+
+library(ggplot2)
+library(dplyr)
+
+# Prepare CSS results
+main_df <- results_css %>%
+  mutate(
+    OTU = rownames(results_css),
+    Direction = ifelse(
+      logFC > 0,
+      "Higher in NonGI",
+      "Higher in GI"
+    ),
+    Label = paste0(
+      OTU,
+      " (FDR = ",
+      sprintf("%.3f", adj.P.Val),
+      ")"
+    )
+  )
+
+# Plot CSS effect estimates; #lollipop#
+library(ggplot2)
+
+p_main <- ggplot(
+  main_df,
+  aes(
+    x = logFC,
+    y = reorder(Label, logFC),
+    color = Direction
+  )
+) +
+  geom_vline(
+    xintercept = 0,
+    linetype = "dashed",
+    color = "grey55",
+    linewidth = 0.7
+  ) +
+  geom_segment(
+    aes(
+      x = 0,
+      xend = logFC,
+      yend = reorder(Label, logFC)
+    ),
+    linewidth = 1.1,
+    alpha = 0.7
+  ) +
+  geom_point(
+    size = 4.5
+  ) +
+  scale_color_manual(
+    values = c(
+      "Higher in GI" = "#3B6FB6",
+      "Higher in NonGI" = "#D97732",
+      "No difference" = "grey60"
+    )
+  ) +
+  labs(
+    title = "Differential parasite abundance by cancer group",
+    subtitle = "metagenomeSeq ZIG model with CSS offsets",
+    x = "Estimated log fold change (NonGI vs GI)",
+    y = NULL,
+    color = "Direction",
+    caption = paste(
+      "Positive estimates indicate higher abundance in NonGI;",
+      "negative estimates indicate higher abundance in GI.",
+      "No OTUs reached FDR-adjusted p ≤ 0.05."
+    )
+  ) +
+  theme_bw(base_size = 15) +
+  theme(
+    # Larger italic species names
+    axis.text.y = element_text(
+      size = 14,
+      face = "italic",
+      color = "black"
+    ),
+
+    # X-axis text
+    axis.text.x = element_text(
+      size = 12,
+      color = "black"
+    ),
+
+    axis.title.x = element_text(
+      size = 14,
+      face = "bold"
+    ),
+
+    # Title
+    plot.title = element_text(
+      size = 17,
+      face = "bold"
+    ),
+
+    plot.subtitle = element_text(
+      size = 13
+    ),
+
+    # Legend
+    legend.position = "bottom",
+    legend.title = element_text(
+      size = 13,
+      face = "bold"
+    ),
+    legend.text = element_text(
+      size = 12
+    ),
+
+    # Caption
+    plot.caption = element_text(
+      size = 10,
+      hjust = 1,
+      margin = margin(t = 15)
+    ),
+
+    # Cleaner background
+    panel.grid.minor = element_blank(),
+    panel.grid.major.y = element_blank(),
+
+    # More space for labels
+    plot.margin = margin(
+      15, 20, 15, 20
+    )
+  )
+
+print(p_main)
+________________________________________________________________________________
+#species name added
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+
+# Extract taxonomy information
+tax_info <- data.frame(
+  phyloseq::tax_table(ps_filtered)
+)
+
+tax_info$OTU <- rownames(tax_info)
+
+tax_info <- tax_info %>%
+  dplyr::select(OTU, Species) %>%
+  mutate(Species = as.character(Species))
+
+# Create main dataframe
+main_df <- results_css %>%
+  mutate(
+    OTU = rownames(results_css)
+  ) %>%
+  dplyr::select(
+    OTU, logFC, P.Value, adj.P.Val
+  ) %>%
+  left_join(
+    tax_info,
+    by = "OTU"
+  ) %>%
+  mutate(
+    Species = ifelse(
+      is.na(Species),
+      "Unclassified",
+      Species
+    ),
+    Species = gsub("_", " ", Species),
+
+    Direction = case_when(
+      logFC > 0 ~ "Higher in NonGI",
+      logFC < 0 ~ "Higher in GI",
+      TRUE ~ "No difference"
+    ),
+
+    Label = paste0(
+      Species,
+      " (", OTU, ")"
+    ),
+
+    Label_FDR = paste0(
+      Species,
+      " (", OTU, ")",
+      " | FDR = ",
+      sprintf("%.3f", adj.P.Val)
+    )
+  )
+
+print(main_df)
+
+#Horizontal bar plot
+p_bar <- ggplot(
+  main_df,
+  aes(
+    x = logFC,
+    y = reorder(Label, logFC),
+    fill = Direction
+  )
+) +
+  geom_col(
+    width = 0.65,
+    alpha = 0.85
+  ) +
+  geom_vline(
+    xintercept = 0,
+    linetype = "dashed",
+    color = "black"
+  ) +
+  scale_fill_manual(
+    values = c(
+      "Higher in GI" = "#00BA38",
+      "Higher in NonGI" = "#F8766D",
+      "No difference" = "grey60"
+    )
+  ) +
+  labs(
+    title = "Differential parasite abundance by cancer group",
+    subtitle = "metagenomeSeq ZIG model with CSS offsets",
+    x = "Estimated log fold change (NonGI vs GI)",
+    y = NULL,
+    fill = "Direction",
+    caption = "All OTUs had FDR-adjusted p-values > 0.05."
+  ) +
+  theme_bw(base_size = 13) +
+  theme(
+    legend.position = "bottom",
+    axis.text.y = element_text(size = 11),
+    panel.grid.minor = element_blank(),
+    plot.title = element_text(face = "bold")
+  )
+
+print(p_bar)
+
+
+#Forest plot
+# Extract model coefficient estimates and SE
+fit_css <- limma::eBayes(zig_css@fit)
+
+coef_name <- "Cancer.typesNonGI"
+
+forest_df <- main_df %>%
+  mutate(
+    SE = fit_css$stdev.unscaled[
+      OTU, coef_name
+    ] * sqrt(fit_css$s2.post[OTU]),
+
+    CI_low = logFC - 1.96 * SE,
+    CI_high = logFC + 1.96 * SE
+  )
+
+# Plot
+p_forest <- ggplot(
+  forest_df,
+  aes(
+    x = logFC,
+    y = reorder(Label, logFC),
+    color = Direction
+  )
+) +
+  geom_vline(
+    xintercept = 0,
+    linetype = "dashed",
+    color = "grey50"
+  ) +
+  geom_errorbar(
+    aes(
+      xmin = CI_low,
+      xmax = CI_high
+    ),
+    orientation = "y",
+    width = 0.2,
+    linewidth = 0.7
+  ) +
+  geom_point(size = 3.5) +
+  scale_color_manual(
+    values = c(
+      "Higher in GI" = "#00BA38",
+      "Higher in NonGI" = "#F8766D",
+      "No difference" = "grey60"
+    )
+  ) +
+  labs(
+    title = "Differential parasite abundance: NonGI vs GI",
+    subtitle = "CSS-offset ZIG model",
+    x = "Estimated log fold change",
+    y = NULL,
+    color = "Direction",
+    caption = "Approximate 95% confidence intervals; all FDR > 0.05."
+  ) +
+  theme_bw(base_size = 13) +
+  theme(
+    legend.position = "bottom",
+    panel.grid.minor = element_blank()
+  )
+
+print(p_forest)
+
+#dotplot
+p_dot <- ggplot(
+  main_df,
+  aes(
+    x = logFC,
+    y = reorder(Label_FDR, logFC),
+    color = Direction
+  )
+) +
+  geom_vline(
+    xintercept = 0,
+    linetype = "dashed",
+    color = "grey50"
+  ) +
+  geom_point(
+    size = 4
+  ) +
+  scale_color_manual(
+    values = c(
+      "Higher in GI" = "#00BA38",
+      "Higher in NonGI" = "#F8766D",
+      "No difference" = "grey60"
+    )
+  ) +
+  labs(
+    title = "Differential parasite abundance by cancer group",
+    subtitle = "CSS-offset metagenomeSeq ZIG model",
+    x = "Estimated log fold change (NonGI vs GI)",
+    y = NULL,
+    color = "Direction",
+    caption = "FDR-adjusted p-values shown beside parasite names."
+  ) +
+  theme_classic(base_size = 13) +
+  theme(
+    legend.position = "bottom",
+    axis.text.y = element_text(size = 10),
+    plot.title = element_text(face = "bold")
+  )
+
+print(p_dot)
+________________________________________________________________________________
+#2. Supplementary figure: CSS versus non-CSS model comparison, Your existing comparison table is ideal for this figure.Use the following code to create a publication-ready paired-effect plot:
+
+library(tidyr)
+library(ggplot2)
+library(dplyr)
+
+# Extract taxonomy
+tax_info <- data.frame(
+  phyloseq::tax_table(ps_filtered)
+)
+
+# Add OTU identifiers
+tax_info$OTU <- rownames(tax_info)
+
+# Keep OTU and species
+tax_info <- tax_info %>%
+  dplyr::select(OTU, Species) %>%
+  mutate(
+    Species = as.character(Species),
+    Taxon_label = paste0(
+      Species, " (", OTU, ")"
+    )
+  )
+
+print(tax_info)
+
+# Convert comparison table to long format
+comparison_labeled <- comparison %>%
+  left_join(
+    tax_info %>%
+      dplyr::select(OTU, Taxon_label),
+    by = "OTU"
+  ) %>%
+  mutate(
+    Taxon_label = ifelse(
+      is.na(Taxon_label),
+      OTU,
+      Taxon_label
+    )
+  )
+
+# Convert to long format
+comparison_long <- comparison_labeled %>%
+  dplyr::select(
+    OTU,
+    Taxon_label,
+    logFC_CSS,
+    logFC_noCSS
+  ) %>%
+  pivot_longer(
+    cols = c(logFC_CSS, logFC_noCSS),
+    names_to = "Normalization",
+    values_to = "logFC"
+  ) %>%
+  mutate(
+    Normalization = recode(
+      Normalization,
+      logFC_CSS = "CSS offsets",
+      logFC_noCSS = "No CSS offsets"
+    )
+  )
+
+# Plot
+p_supp_species <- ggplot(
+  comparison_long,
+  aes(
+    x = logFC,
+    y = reorder(Taxon_label, logFC),
+    color = Normalization
+  )
+) +
+  geom_vline(
+    xintercept = 0,
+    linetype = "dashed",
+    color = "grey50"
+  ) +
+  geom_point(
+    size = 3.5,
+    position = position_dodge(width = 0.5)
+  ) +
+  scale_color_manual(
+    values = c(
+      "CSS offsets" = "#4472C4",
+      "No CSS offsets" = "#70AD47"
+    )
+  ) +
+  labs(
+    title = "Sensitivity of parasite abundance estimates to CSS offsets",
+    subtitle = "Comparison of metagenomeSeq ZIG model estimates",
+    x = "Estimated log fold change (NonGI vs GI)",
+    y = NULL,
+    color = "Normalization",
+    caption = paste(
+      "Seven of eight OTUs showed concordant effect directions.",
+      "All FDR-adjusted p-values exceeded 0.05."
+    )
+  ) +
+  theme_bw(base_size = 13) +
+  theme(
+    axis.text.y = element_text(
+      size = 11,
+      face = "italic"
+    ),
+    legend.position = "bottom",
+    panel.grid.minor = element_blank(),
+    plot.title = element_text(face = "bold"),
+    plot.margin = margin(10, 15, 10, 10)
+  )
+
+print(p_supp_species)
+
+
+#barplot
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+
+# 1. Extract species names from phyloseq
+tax_info <- data.frame(
+  phyloseq::tax_table(ps_filtered)
+)
+
+tax_info$OTU <- rownames(tax_info)
+
+tax_info <- tax_info %>%
+  dplyr::select(OTU, Species) %>%
+  mutate(
+    Species = as.character(Species)
+  )
+
+# 2. Add species names to comparison results
+comparison_plot <- comparison %>%
+  dplyr::left_join(
+    tax_info,
+    by = "OTU"
+  ) %>%
+  mutate(
+    Taxon_label = paste0(
+      Species, "\n(", OTU, ")"
+    )
+  )
+
+# 3. Order taxa by CSS logFC (highest to lowest)
+taxon_order <- comparison_plot %>%
+  arrange(desc(logFC_CSS)) %>%
+  pull(Taxon_label)
+
+# 4. Convert to long format
+comparison_long <- comparison_plot %>%
+  dplyr::select(
+    Taxon_label,
+    logFC_CSS,
+    logFC_noCSS
+  ) %>%
+  pivot_longer(
+    cols = c(logFC_CSS, logFC_noCSS),
+    names_to = "Normalization",
+    values_to = "logFC"
+  ) %>%
+  mutate(
+    Normalization = factor(
+      Normalization,
+      levels = c("logFC_CSS", "logFC_noCSS"),
+      labels = c("CSS offsets", "No CSS offsets")
+    ),
+    Taxon_label = factor(
+      Taxon_label,
+      levels = taxon_order
+    )
+  )
+
+# 5. Create grouped bar plot
+p_bar_species <- ggplot(
+  comparison_long,
+  aes(
+    x = Taxon_label,
+    y = logFC,
+    fill = Normalization
+  )
+) +
+  geom_col(
+    position = position_dodge(width = 0.8),
+    width = 0.7
+  ) +
+  geom_hline(
+    yintercept = 0,
+    color = "grey60",
+    linewidth = 0.4
+  ) +
+  scale_fill_manual(
+    values = c(
+      "CSS offsets" = "#619CFF",
+      "No CSS offsets" = "#61C987"
+    )
+  ) +
+  labs(
+    title = "Estimated cancer-group effects across normalization approaches",
+    subtitle = paste(
+      "Positive estimates indicate higher abundance in NonGI;",
+      "negative estimates indicate higher abundance in GI"
+    ),
+    x = NULL,
+    y = "Estimated log fold change (NonGI vs GI)",
+    fill = NULL,
+    caption = paste(
+      "Seven of eight OTUs showed concordant effect directions.",
+      "All FDR-adjusted p-values exceeded 0.05."
+    )
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    panel.grid.major.x = element_blank(),
+    panel.grid.minor = element_blank(),
+
+    axis.text.x = element_text(
+      size = 9,
+      angle = 45,
+      hjust = 1,
+      color = "black"
+    ),
+
+    axis.text.y = element_text(
+      size = 11
+    ),
+
+    plot.title = element_text(
+      size = 15,
+      face = "bold"
+    ),
+
+    plot.subtitle = element_text(
+      size = 11
+    ),
+
+    legend.position = "bottom",
+
+    legend.text = element_text(
+      size = 11
+    ),
+
+    plot.caption = element_text(
+      size = 10,
+      hjust = 0.5
+    )
+  )
+
+print(p_bar_species)
+
+ggsave(
+  "metagenomeSeq_css_main.tiff",
+  plot = p_main,
+  width = 9,
+  height = 7,
+  dpi = 300,
+  compression = "lzw"
+)
+
+########################################extract_tables
+library(dplyr)
+
+tax_info <- data.frame(
+  phyloseq::tax_table(ps_filtered)
+)
+
+tax_info$OTU <- rownames(tax_info)
+
+tax_info <- tax_info %>%
+  dplyr::select(OTU, Species)
+
+table1 <- results_css %>%
+  mutate(OTU = rownames(results_css)) %>%
+  left_join(tax_info, by = "OTU") %>%
+  transmute(
+    Species,
+    OTU,
+    logFC = round(logFC, 3),
+    P_value = round(P.Value, 4),
+    FDR = round(adj.P.Val, 4),
+    Direction = case_when(
+      logFC > 0 ~ "Higher in NonGI",
+      logFC < 0 ~ "Higher in GI",
+      TRUE ~ "No difference"
+    )
+  ) %>%
+  arrange(FDR, desc(abs(logFC)))
+
+#print(table1, n = Inf)
+
+write.csv(
+  table1,
+  "Table1_Differential_Parasite_Abundance_CSS.csv",
+  row.names = FALSE
+)
+
+table2 <- comparison %>%
+  left_join(tax_info, by = "OTU") %>%
+  transmute(
+    Species,
+    OTU,
+    CSS_logFC = round(logFC_CSS, 3),
+    CSS_FDR = round(FDR_CSS, 4),
+    NoCSS_logFC = round(logFC_noCSS, 3),
+    NoCSS_FDR = round(FDR_noCSS, 4),
+    Difference = round(
+      logFC_CSS - logFC_noCSS, 3
+    ),
+    Direction_consistent = ifelse(
+      Same_direction, "Yes", "No"
+    )
+  )
+
+#print(table2, n = Inf)
+
+write.csv(
+  table2,
+  "Table2_CSS_Normalization_Sensitivity.csv",
+  row.names = FALSE
+)
+
+library(metagenomeSeq)
+
+raw_counts <- MRcounts(mgs, norm = FALSE)
+
+nf <- metagenomeSeq::normFactors(mgs)
+
+table3 <- data.frame(
+  Sample = colnames(raw_counts),
+  Library_size = colSums(raw_counts),
+  Detected_OTUs = colSums(raw_counts > 0),
+  CSS_factor = as.numeric(
+    nf[colnames(raw_counts)]
+  )
+)
+
+table3 <- table3 %>%
+  mutate(
+    Low_depth_flag = ifelse(
+      Detected_OTUs <= 1,
+      "One or fewer detected OTUs",
+      "No"
+    )
+  )
+
+print(table3)
+
+write.csv(
+  table3,
+  "Table3_Sequencing_Depth_CSS_QC.csv",
+  row.names = FALSE
+)
+
+##all tables
+install.packages("openxlsx")
+library(openxlsx)
+
+wb <- createWorkbook()
+
+addWorksheet(wb, "CSS Differential Abundance")
+writeData(wb, "CSS Differential Abundance", table1)
+
+addWorksheet(wb, "CSS Sensitivity Comparison")
+writeData(wb, "CSS Sensitivity Comparison", table2)
+
+addWorksheet(wb, "Sequencing QC")
+writeData(wb, "Sequencing QC", table3)
+
+saveWorkbook(
+  wb,
+  "Parasite_metagenomeSeq_Manuscript_Tables.xlsx",
+  overwrite = TRUE
+)

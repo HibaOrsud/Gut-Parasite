@@ -1,0 +1,149 @@
+---
+title: "R Notebook"
+output: html_notebook
+---
+
+This is an [R Markdown](http://rmarkdown.rstudio.com) Notebook. When you execute code within the notebook, the results appear beneath the code. 
+
+Try executing this chunk by clicking the *Run* button within the chunk or by placing your cursor inside it and pressing *Ctrl+Shift+Enter*. 
+
+```{r}
+plot(cars)
+```
+
+Add a new chunk by clicking the *Insert Chunk* button on the toolbar or by pressing *Ctrl+Alt+I*.
+
+When you save the notebook, an HTML file containing the code and output will be saved alongside it (click the *Preview* button or press *Ctrl+Shift+K* to preview the HTML file).
+
+The preview shows you a rendered HTML copy of the contents of the editor. Consequently, unlike *Knit*, *Preview* does not run any R code chunks. Instead, the output of the chunk when it was last run in the editor is displayed.
+
+ancombc_res <- ancombc2(
+  ps,
+  taxa_are_rows = TRUE,
+  assay.type = assay_name,
+  assay_name = "counts",
+  rank = tax_level,
+  tax_level = "Species",
+  aggregate_data = NULL,
+  meta_data = NULL,
+  fix_formula = "Cancer.types",
+  rand_formula = NULL,
+  p_adj_method = "holm",
+  pseudo = 0,
+  pseudo_sens = TRUE,
+  prv_cut = 0.1,
+  lib_cut = 0,
+  s0_perc = 0.05,
+  group = "Cancer.types",
+  struc_zero = FALSE,
+  neg_lb = FALSE,
+  alpha = 0.05,
+  n_cl = 1,
+  verbose = TRUE,
+  global = FALSE,
+  pairwise = FALSE,
+  dunnet = FALSE,
+  trend = FALSE,
+  iter_control = list(tol = 0.01, max_iter = 20, verbose = FALSE),
+  em_control = list(tol = 1e-05, max_iter = 100),
+  lme_control = lme4::lmerControl(),
+  mdfdr_control = list(fwer_ctrl_method = "holm", B = 100),
+  trend_control = list(contrast = NULL, node = NULL, B = 100)
+)
+
+#save
+write.csv(
+  ancombc_res$res,
+  "ancombc2_GI_NGI_results.csv",
+  row.names = FALSE
+)
+
+#visualization;;
+library(dplyr)
+library(ggplot2)
+library(forcats)
+
+plot_df <- ancombc_res$res %>%
+  transmute(
+    taxon,
+    lfc = `lfc_Cancer.typesNon-GI`,
+    se  = `se_Cancer.typesNon-GI`,
+    p   = `p_Cancer.typesNon-GI`,
+    q   = `q_Cancer.typesNon-GI`,
+    robust = `diff_robust_Cancer.typesNon-GI`,
+    lower = lfc - 1.96 * se,
+    upper = lfc + 1.96 * se,
+    status = case_when(
+      robust ~ "Significant and robust",
+      p < 0.05 ~ "Nominal p < 0.05",
+      TRUE ~ "Not significant"
+    )
+  ) %>%
+  mutate(
+    taxon = gsub("_", " ", taxon),
+    taxon = fct_reorder(taxon, lfc)
+  )
+  
+
+
+#plot
+p_ancom <- ggplot(
+  plot_df,
+  aes(x = lfc, y = taxon, shape = status)
+) +
+  geom_vline(
+    xintercept = 0,
+    linetype = "dashed",
+    linewidth = 0.5
+  ) +
+  geom_errorbarh(
+    aes(xmin = lower, xmax = upper),
+    height = 0.18,
+    linewidth = 0.6
+  ) +
+  geom_point(size = 3) +
+  scale_shape_manual(
+    values = c(
+      "Significant and robust" = 16,
+      "Nominal p < 0.05" = 17,
+      "Not significant" = 1
+    )
+  ) +
+  labs(
+    title = "Differential abundance between GI and Non-GI cancers",
+    subtitle = "ANCOM-BC2 estimates with 95% confidence intervals",
+    x = "Bias-corrected log-fold change (Non-GI versus GI)",
+    y = NULL,
+    shape = NULL,
+    caption = paste(
+      "Positive values indicate enrichment in Non-GI;",
+      "negative values indicate enrichment in GI.",
+      "Significance assessed using Holm-adjusted p-values."
+    )
+  ) +
+  theme_classic(base_size = 12) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    legend.position = "bottom",
+    axis.text.y = element_text(face = "italic")
+  )
+
+p_ancom
+
+
+ggsave(
+  filename = "ANCOMBC2_GI_vs_NonGI_forest_plot.tiff",
+  plot = p_ancom,
+  width = 8,
+  height = 5.5,
+  units = "in",
+  dpi = 600,
+  compression = "lzw"
+)
+
+ggsave(
+  filename = "ANCOMBC2_GI_vs_NonGI_forest_plot.pdf",
+  plot = p_ancom,
+  width = 8,
+  height = 5.5
+)
